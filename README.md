@@ -90,21 +90,20 @@ SHP 구성 파일을 업로드하면 EPSG:4326 GeoJSON으로 변환해 지도에
 
 아래는 에이전트가 생성한 부산광역시 수영구 연안재해 위험평가 HWPX 결과물을 PDF로 저장한 실제 24쪽 보고서다. [전체 PDF 보기](docs/assets/report-sample/coastal-hazard-report-sample.pdf)에서 모든 페이지를 확인할 수 있다.
 
-### 표지
+각 미리보기를 누르면 원본 크기로 확인할 수 있다.
 
-![부산광역시 수영구 연안재해 위험평가 보고서 표지](docs/assets/report-sample/report-cover.png)
-
-### 종합 위험지도
-
-위성영상 위에 격자별 연안재해 위험등급을 중첩하고, 1~5등급 범례와 분석 지역을 함께 표시한다.
-
-![부산광역시 수영구 연안재해 종합 위험지도](docs/assets/report-sample/report-risk-map.png)
-
-### 읍면동별 위험순위와 고위험 비율
-
-읍면동별 격자 수, 평균 등급, 4·5등급 비율과 순위를 표와 그래프로 함께 제시한다.
-
-![부산광역시 수영구 읍면동별 위험순위와 고위험 비율](docs/assets/report-sample/report-region-analysis.png)
+<table>
+  <tr>
+    <th>표지</th>
+    <th>종합 위험지도</th>
+    <th>읍면동별 위험순위</th>
+  </tr>
+  <tr>
+    <td><a href="docs/assets/report-sample/report-cover.png"><img src="docs/assets/report-sample/report-cover.png" width="260" alt="부산광역시 수영구 연안재해 위험평가 보고서 표지"></a></td>
+    <td><a href="docs/assets/report-sample/report-risk-map.png"><img src="docs/assets/report-sample/report-risk-map.png" width="260" alt="부산광역시 수영구 연안재해 종합 위험지도"></a></td>
+    <td><a href="docs/assets/report-sample/report-region-analysis.png"><img src="docs/assets/report-sample/report-region-analysis.png" width="260" alt="부산광역시 수영구 읍면동별 위험순위와 고위험 비율"></a></td>
+  </tr>
+</table>
 
 ## 시스템 구조
 
