@@ -1,0 +1,10 @@
+.venv/
+.venv-mcp/
+vendor/Data-Analyze-MCP/
+frontend/node_modules/
+frontend/dist/
+outputs/
+*.log
+__pycache__/
+.pytest_cache/
+*.tsbuildinfo

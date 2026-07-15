@@ -1,0 +1,1534 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import App from "./App";
+
+const regions = [{ name: "부산광역시", districts: ["수영구", "해운대구"] }];
+
+function response(body: unknown) {
+  return Promise.resolve({ ok: true, json: async () => body });
+}
+
+function errorResponse(body: unknown, status = 422) {
+  return Promise.resolve({ ok: false, status, json: async () => body });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("coastal chat workspace", () => {
+  it("opens and closes the primary navigation from the compact header", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => response(regions)));
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const navigation = screen.getByLabelText("주요 탐색");
+    const toggle = screen.getByRole("button", { name: "메뉴 열기" });
+
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(navigation).not.toHaveClass("mobile-open");
+    fireEvent.click(toggle);
+
+    expect(navigation).toHaveClass("mobile-open");
+    const close = screen.getByRole("button", { name: "탐색 닫기" });
+    fireEvent.click(close);
+
+    expect(navigation).not.toHaveClass("mobile-open");
+  });
+
+  it("restores a saved conversation session and continues with its context", async () => {
+    let queryPayload: Record<string, unknown> | null = null;
+    const savedQuery = {
+      question: "수영구 고위험 지역을 알려줘",
+      region: "부산광역시 수영구",
+      answer: "남천2동의 고위험 비율이 가장 높습니다.",
+      queries: ["SELECT * FROM grid"],
+      results: [{ columns: ["지역"], rows: [["남천2동"]] }],
+      grounded: true,
+    };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/conversations") return response([{
+        id: "session-1",
+        title: "수영구 고위험 지역을 알려줘",
+        region: "부산광역시 수영구",
+        summary: "남천2동의 고위험 비율이 가장 높습니다.",
+        message_count: 2,
+        created_at: "2026-07-14T14:30:00+00:00",
+        updated_at: "2026-07-14T14:31:00+00:00",
+      }]);
+      if (url === "/api/conversations/session-1" && !init?.method) return response({
+        id: "session-1",
+        title: "수영구 고위험 지역을 알려줘",
+        region: "부산광역시 수영구",
+        messages: [
+          { id: "saved-user", role: "user", kind: "text", text: "수영구 고위험 지역을 알려줘" },
+          { id: "saved-answer", role: "assistant", kind: "query", query: savedQuery },
+        ],
+        analysis_context: { region: "부산광역시 수영구", grades: ["5"], comparison_regions: [] },
+        materials: [],
+        created_at: "2026-07-14T14:30:00+00:00",
+        updated_at: "2026-07-14T14:31:00+00:00",
+      });
+      if (url === "/api/queries") {
+        queryPayload = JSON.parse(String(init?.body));
+        return response({ ...savedQuery, question: "그중 노출성이 높은 곳은?" });
+      }
+      if (url.startsWith("/api/conversations/") && init?.method === "PUT") return response({ id: "session-1" });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "분석 작업 이력 열기" }));
+
+    const historyPanel = await screen.findByRole("dialog", { name: "분석 작업 이력" });
+    expect(historyPanel).toBeInTheDocument();
+    expect(historyPanel).toHaveClass("left-drawer");
+    expect(screen.getByText("수영구 고위험 지역을 알려줘")).toBeInTheDocument();
+    expect(screen.getByText("남천2동의 고위험 비율이 가장 높습니다.")).toBeInTheDocument();
+    expect(screen.getByText("메시지 2개")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "대화 이어서 열기" }));
+
+    await waitFor(() => expect(
+      screen.queryByRole("dialog", { name: "분석 작업 이력" }),
+    ).not.toBeInTheDocument());
+    expect(screen.getByText("남천2동의 고위험 비율이 가장 높습니다.")).toBeInTheDocument();
+    const composer = screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(composer, { target: { value: "그중 노출성이 높은 곳은?" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await waitFor(() => expect(queryPayload).not.toBeNull());
+    expect(queryPayload).toMatchObject({
+      history: [
+        { role: "user", content: "수영구 고위험 지역을 알려줘" },
+        { role: "assistant", content: "남천2동의 고위험 비율이 가장 높습니다." },
+      ],
+      analysis_context: { grades: ["5"] },
+    });
+  });
+
+  it("confirms and deletes a saved conversation from analysis history", async () => {
+    let deleteCount = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/conversations") return response([{
+        id: "session-delete",
+        title: "수영구 고위험 지역",
+        region: "부산광역시 수영구",
+        summary: "남천2동 고위험 격자 조회",
+        message_count: 2,
+        created_at: "2026-07-14T14:30:00+00:00",
+        updated_at: "2026-07-14T14:31:00+00:00",
+      }]);
+      if (url === "/api/conversations/session-delete" && init?.method === "DELETE") {
+        deleteCount += 1;
+        return response({ id: "session-delete", deleted: true });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "분석 작업 이력 열기" }));
+    await screen.findByText("수영구 고위험 지역");
+    expect(screen.queryByText("대화 세션", { selector: ".history-entry-top span" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "대화 삭제" }));
+    expect(deleteCount).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "대화 삭제 확인" }));
+
+    await waitFor(() => expect(deleteCount).toBe(1));
+    expect(screen.queryByText("수영구 고위험 지역")).not.toBeInTheDocument();
+    expect(screen.getByText("아직 저장된 대화 세션이 없습니다.")).toBeInTheDocument();
+  });
+
+  it("centers the interface on one conversational composer", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => response(regions)));
+
+    render(<App />);
+
+    expect(screen.getByRole("img", { name: "GeoSR" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "연안재해 에이전트" })).toBeInTheDocument();
+    expect(screen.queryByText("COASTLINE")).not.toBeInTheDocument();
+    expect(screen.queryByText("DATA INTELLIGENCE")).not.toBeInTheDocument();
+    expect(screen.queryByText("LIVE ANALYSIS SESSION")).not.toBeInTheDocument();
+    expect(screen.queryByText("실제 데이터에 연결됨")).not.toBeInTheDocument();
+    expect(document.querySelector(".assistant-orb")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "/보고서 작성" })).toBeInTheDocument();
+    expect((await screen.findAllByText("부산광역시 수영구")).length).toBeGreaterThan(0);
+  });
+
+  it("keeps the navigation pane fixed and uses the agent name", () => {
+    vi.stubGlobal("fetch", vi.fn(() => response(regions)));
+    render(<App />);
+
+    expect(screen.queryByRole("separator", { name: "좌측 탐색창 너비 조절" })).not.toBeInTheDocument();
+    expect(screen.getByText("연안재해 에이전트", { selector: ".thread-item" })).toBeInTheDocument();
+  });
+
+  it("restores sidebar icons and makes the CI a refresh link", () => {
+    vi.stubGlobal("fetch", vi.fn(() => response(regions)));
+    render(<App />);
+
+    const navigation = screen.getByLabelText("주요 탐색");
+    const icon = navigation.querySelector(".lucide") as SVGElement;
+    expect(icon).toBeInTheDocument();
+    expect(getComputedStyle(icon).display).not.toBe("none");
+    expect(screen.getByRole("link", { name: "연안재해 에이전트 새로고침" })).toHaveAttribute("href", "/");
+  });
+
+  it("uses equal left-aligned region fields and removes district qualifiers from labels", async () => {
+    let queryPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response([{
+        name: "부산광역시",
+        districts: ["수영구", "남구(부산)", "동구(부산)"],
+      }]);
+      if (url === "/api/queries") {
+        queryPayload = JSON.parse(String(init?.body));
+        return response({
+          question: "전국 위험도를 알려줘",
+          region: null,
+          answer: "전국 위험도를 조회했습니다.",
+          queries: ["SELECT avg(score) FROM grid"],
+          results: [{ columns: ["avg_score"], rows: [[52.1]] }],
+          grounded: true,
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    const sidoSelect = await screen.findByLabelText("시·도");
+    expect(within(sidoSelect).getByRole("option", { name: "전국" })).toBeInTheDocument();
+    expect(sidoSelect).toHaveClass("region-select");
+    expect(sidoSelect).not.toHaveClass("centered-value");
+    const picker = document.querySelector(".region-picker");
+    expect(picker).toHaveClass("equal-columns");
+    const districtSelect = screen.getByLabelText("시·군·구");
+    expect(districtSelect).toHaveClass("region-select");
+    expect(within(districtSelect).getByRole("option", { name: "남구" })).toHaveValue("남구(부산)");
+    expect(within(districtSelect).queryByRole("option", { name: "남구(부산)" })).not.toBeInTheDocument();
+    fireEvent.change(sidoSelect, { target: { value: "" } });
+    expect(screen.queryByLabelText("시·군·구")).not.toBeInTheDocument();
+    expect(document.querySelector(".welcome-status b")).toHaveTextContent("전국");
+
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "전국 위험도를 알려줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    await screen.findByText("전국 위험도를 조회했습니다.");
+    expect(queryPayload).toMatchObject({ region: null, scope: "national" });
+  });
+
+  it("starts a report from the slash command", async () => {
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => response(regions))
+      .mockImplementationOnce(() => response({ job_id: "job-1", status: "queued" }))
+      .mockImplementationOnce(() => response({
+        job_id: "job-1",
+        status: "queued",
+        stage: null,
+        progress: 0,
+        result: {},
+        errors: [],
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서 작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/reports",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          region: "부산광역시 수영구",
+          use_llm: true,
+          use_judge: true,
+          make_hwpx: true,
+        }),
+      }),
+    ));
+    expect(await screen.findByText("작성 중")).toBeInTheDocument();
+  });
+
+  it("automatically saves completed chat messages as one conversation", async () => {
+    let savedUrl = "";
+    let savedPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "수영구 위험도를 알려줘",
+        region: "부산광역시 수영구",
+        answer: "수영구 위험도를 조회했습니다.",
+        queries: ["SELECT avg(score) FROM grid"],
+        results: [{ columns: ["score"], rows: [[52.1]] }],
+        grounded: true,
+      });
+      if (url.startsWith("/api/conversations/") && init?.method === "PUT") {
+        savedUrl = url;
+        savedPayload = JSON.parse(String(init.body));
+        return response({ id: url.split("/").at(-1) });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "수영구 위험도를 알려줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    await screen.findByText("수영구 위험도를 조회했습니다.");
+    await waitFor(() => expect(savedPayload).not.toBeNull(), { timeout: 2000 });
+    expect(savedUrl).toMatch(/^\/api\/conversations\/session-/);
+    expect(savedPayload).toMatchObject({
+      title: "수영구 위험도",
+      region: "부산광역시 수영구",
+    });
+    expect((savedPayload as unknown as { messages: unknown[] }).messages).toHaveLength(2);
+  });
+
+  it("selects a region mentioned in a natural report request", async () => {
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => response(regions))
+      .mockImplementationOnce(() => response({ job_id: "job-2", status: "queued" }))
+      .mockImplementationOnce(() => response({
+        job_id: "job-2",
+        status: "queued",
+        stage: null,
+        progress: 0,
+        result: {},
+        errors: [],
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "해운대구 보고서 작성해줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/reports",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          region: "부산광역시 해운대구",
+          use_llm: true,
+          use_judge: true,
+          make_hwpx: true,
+        }),
+      }),
+    ));
+    expect(screen.getByRole("combobox", { name: "시·군·구" })).toHaveValue("해운대구");
+    expect(screen.getByText("분석 지역을 부산광역시 해운대구로 변경했습니다.")).toBeInTheDocument();
+  });
+
+  it("changes the analysis region through chat without running a query", async () => {
+    const fetchMock = vi.fn(() => response(regions));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "분석 지역을 해운대구로 변경해줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByText("분석 지역을 부산광역시 해운대구로 변경했습니다.")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps structured analysis filters for a follow-up question", async () => {
+    const queryPayloads: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") {
+        queryPayloads.push(JSON.parse(String(init?.body)));
+        return response({
+          question: "질문",
+          region: "부산광역시 해운대구",
+          answer: "실제 데이터로 분석했습니다.",
+          queries: ["SELECT 1"],
+          results: [{ columns: ["값"], rows: [[1]] }],
+          grounded: true,
+        });
+      }
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 10,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: { "5": 2 },
+      });
+      if (url.startsWith("/api/spatial/features")) return response({
+        type: "FeatureCollection", features: [], metadata: { count: 0, truncated: false },
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const composer = screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(composer, { target: { value: "해운대구 침수 위험을 분석해줘" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await waitFor(() => expect(queryPayloads).toHaveLength(1));
+
+    fireEvent.change(composer, { target: { value: "그럼 5등급만 분석해줘" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await waitFor(() => expect(queryPayloads).toHaveLength(2));
+
+    expect(queryPayloads[1]).toEqual(expect.objectContaining({
+      region: "부산광역시 해운대구",
+      analysis_context: expect.objectContaining({
+        region: "부산광역시 해운대구",
+        grades: ["5"],
+        comparison_regions: [],
+      }),
+    }));
+  });
+
+  it("limits long assistant answers before sending them as follow-up history", async () => {
+    const queryPayloads: Array<Record<string, unknown>> = [];
+    const longAnswer = "분석".repeat(1200);
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") {
+        queryPayloads.push(JSON.parse(String(init?.body)));
+        return response({
+          question: queryPayloads.length === 1 ? "첫 질문" : "후속 질문",
+          region: "부산광역시 수영구",
+          answer: queryPayloads.length === 1 ? longAnswer : "후속 조회가 완료됐습니다.",
+          queries: ["SELECT 1"],
+          results: [{ columns: ["값"], rows: [[1]] }],
+          grounded: true,
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const composer = screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(composer, { target: { value: "첫 질문" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await screen.findByText(longAnswer);
+    fireEvent.change(composer, { target: { value: "후속 질문" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    await screen.findByText("후속 조회가 완료됐습니다.");
+    const history = queryPayloads[1].history as Array<{ role: string; content: string }>;
+    expect(history.find((item) => item.role === "assistant")?.content).toHaveLength(2000);
+  });
+
+  it("renders structured API validation errors as readable text", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return errorResponse({
+        detail: [{ msg: "대화 이력은 2,000자 이하여야 합니다." }],
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "위험지역을 다시 확인해줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByText("대화 이력은 2,000자 이하여야 합니다.")).toBeInTheDocument();
+    expect(screen.queryByText("[object Object]")).not.toBeInTheDocument();
+  });
+
+  it("uses the full chat row for query answers when avatars are hidden", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "고위험 지역을 알려줘",
+        region: "부산광역시 수영구",
+        answer: "실제 데이터에 따르면 남천2동의 고위험 비율이 가장 높습니다.",
+        queries: ["SELECT 1"],
+        results: [{ columns: ["지역"], rows: [["남천2동"]] }],
+        grounded: true,
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "고위험 지역을 알려줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    const answer = await screen.findByText("실제 데이터에 따르면 남천2동의 고위험 비율이 가장 높습니다.");
+    const turn = answer.closest(".chat-turn") as HTMLElement;
+    expect(turn.querySelector(".avatar")).not.toBeInTheDocument();
+  });
+
+  it("synchronizes query result places and grades to the live GPKG map", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "고위험 읍면동을 지도에 보여줘",
+        region: "부산광역시 수영구",
+        answer: "남천2동과 민락동이 고위험 지역입니다.",
+        queries: ["SELECT ADM_NM, grade FROM grid"],
+        results: [{
+          columns: ["ADM_NM", "위험성지수_등급", "고위험비율"],
+          rows: [["남천2동", 5, 21.4], ["민락동", 4, 16.3]],
+        }],
+        grounded: true,
+      });
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 443,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: { "4": 43, "5": 13 },
+      });
+      if (url.startsWith("/api/spatial/features")) return response({
+        type: "FeatureCollection", features: [], metadata: { count: 0, truncated: false },
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "고위험 읍면동을 지도에 보여줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByRole("heading", { name: "공간분석" })).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("focus=%EB%82%A8%EC%B2%9C2%EB%8F%99%2C%EB%AF%BC%EB%9D%BD%EB%8F%99"),
+      expect.anything(),
+    ));
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("grades=4%2C5"),
+      expect.anything(),
+    );
+    expect(screen.getByText("남천2동 · 민락동")).toBeInTheDocument();
+  });
+
+  it("immediately applies comma-separated grade instructions to an open spatial workspace", async () => {
+    const featureUrls: string[] = [];
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "4,5등급만 남겨줘",
+        region: "부산광역시 수영구",
+        answer: "4·5등급 격자만 조회했습니다.",
+        queries: ["SELECT COUNT(*) AS cnt_all, COUNT(*) FILTER (...) AS cnt_45 FROM grid"],
+        results: [{
+          columns: ["cnt_all", "cnt_45", "pct_45"],
+          rows: [[443, 56, 12.6]],
+        }],
+        grounded: true,
+      });
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 443,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: { "4": 43, "5": 13 },
+      });
+      if (url.startsWith("/api/spatial/features")) {
+        featureUrls.push(url);
+        return response({
+          type: "FeatureCollection", features: [], metadata: { count: 0, truncated: false },
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "공간분석 열기" }));
+    await screen.findByRole("heading", { name: "공간분석" });
+
+    const composer = screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(composer, { target: { value: "4,5등급만 남겨줘" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    await waitFor(() => expect(featureUrls.some((url) => (
+      url.includes("grades=4%2C5")
+    ))).toBe(true));
+  });
+
+  it("renders grouped query results as an inline bar analysis", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "고위험 지역 순위를 보여줘",
+        region: "부산광역시 수영구",
+        answer: "남천2동의 고위험 비율이 가장 높습니다.",
+        queries: ["SELECT ADM_NM, high_risk_pct FROM grid"],
+        results: [{
+          columns: ["ADM_NM", "high_risk_pct"],
+          rows: [["남천2동", 21.4], ["민락동", 16.3], ["광안2동", 15.2]],
+        }],
+        grounded: true,
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "고위험 지역 순위를 보여줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    const chart = await screen.findByRole("img", { name: "high_risk_pct 인라인 막대 차트" });
+    expect(within(chart).getByText("남천2동")).toBeInTheDocument();
+    expect(within(chart).getByText("21.4")).toBeInTheDocument();
+  });
+
+  it("renders a single-row query result as inline key metrics", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "수영구 위험 현황을 요약해줘",
+        region: "부산광역시 수영구",
+        answer: "수영구에는 443개 격자가 있습니다.",
+        queries: ["SELECT COUNT(*) AS grid_count, AVG(grade) AS avg_grade FROM grid"],
+        results: [{ columns: ["grid_count", "avg_grade"], rows: [[443, 3.12]] }],
+        grounded: true,
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "수영구 위험 현황을 요약해줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    const metrics = await screen.findByRole("group", { name: "인라인 핵심 지표" });
+    expect(within(metrics).getByText("grid_count")).toBeInTheDocument();
+    expect(within(metrics).getByText("443")).toBeInTheDocument();
+    expect(within(metrics).getByText("avg_grade")).toBeInTheDocument();
+    expect(within(metrics).getByText("3.12")).toBeInTheDocument();
+  });
+
+  it("runs MCP advanced analysis and renders its chart inline", async () => {
+    let mcpPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "지역별 위험도를 비교해줘",
+        region: "부산광역시 수영구",
+        answer: "지역별 위험도를 조회했습니다.",
+        queries: ["SELECT region, score FROM grid"],
+        results: [{
+          columns: ["지역", "위험도"],
+          rows: [["수영구", 72.5], ["해운대구", 64.1]],
+        }],
+        grounded: true,
+      });
+      if (url === "/api/mcp/analyze") {
+        mcpPayload = JSON.parse(String(init?.body));
+        return response({
+          analysis_id: "analysis-1",
+          chart: "bar",
+          columns: ["지역", "위험도"],
+          reason: "지역별 값을 비교하기 적합한 막대 차트입니다.",
+          chart_url: "/api/mcp/analyses/analysis-1/assets/chart.png",
+          charts: [
+            {
+              chart: "bar",
+              columns: ["지역", "위험도"],
+              reason: "지역별 값을 비교하기 적합한 막대 차트입니다.",
+              chart_url: "/api/mcp/analyses/analysis-1/assets/chart.png",
+            },
+            {
+              chart: "line",
+              columns: ["지역", "위험도"],
+              reason: "지역별 변화 흐름을 비교하는 선 차트입니다.",
+              chart_url: "/api/mcp/analyses/analysis-1/assets/line.png",
+            },
+          ],
+          tool_calls: ["recommend_visualizations", "plot_auto"],
+          tools_available: 60,
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "지역별 위험도를 비교해줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "MCP 고급 분석" }));
+
+    const chart = await screen.findByRole("img", { name: "MCP 막대 차트" });
+    expect(chart).toHaveAttribute(
+      "src",
+      "/api/mcp/analyses/analysis-1/assets/chart.png",
+    );
+    expect(screen.getByText("지역별 값을 비교하기 적합한 막대 차트입니다.")).toBeInTheDocument();
+    expect(screen.getByRole("tablist", { name: "MCP 시각화 선택" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "선 차트" }));
+    expect(screen.getByRole("img", { name: "MCP 선 차트" })).toHaveAttribute(
+      "src",
+      "/api/mcp/analyses/analysis-1/assets/line.png",
+    );
+    expect(screen.getByText("지역별 변화 흐름을 비교하는 선 차트입니다.")).toBeInTheDocument();
+    expect(mcpPayload).toEqual({
+      question: "지역별 위험도를 비교해줘",
+      columns: ["지역", "위험도"],
+      rows: [["수영구", 72.5], ["해운대구", 64.1]],
+    });
+  });
+
+  it("reduces a wide raw GPKG result to chartable MCP columns", async () => {
+    let mcpPayload: Record<string, unknown> | null = null;
+    const fillerColumns = Array.from({ length: 51 }, (_, index) => `raw_${index}`);
+    const columns = ["ADM_NM", ...fillerColumns, "위험성지수_등급"];
+    const rows = [
+      ["남천2동", ...fillerColumns.map((_, index) => index), 5],
+      ["민락동", ...fillerColumns.map((_, index) => index + 1), 4],
+    ];
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "4,5등급만 남겨줘",
+        region: "부산광역시 수영구",
+        answer: "4·5등급 격자를 조회했습니다.",
+        queries: ["SELECT * FROM grid WHERE grade IN (4, 5)"],
+        results: [{ columns, rows }],
+        grounded: true,
+      });
+      if (url === "/api/mcp/analyze") {
+        mcpPayload = JSON.parse(String(init?.body));
+        return response({
+          analysis_id: "analysis-wide",
+          chart: "bar",
+          columns: ["ADM_NM", "위험성지수_등급"],
+          reason: "지역별 위험등급을 비교합니다.",
+          chart_url: "/api/mcp/analyses/analysis-wide/assets/chart.png",
+          tool_calls: ["recommend_visualizations", "plot_bar"],
+          tools_available: 60,
+        });
+      }
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 443,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: { "4": 43, "5": 13 },
+      });
+      if (url.startsWith("/api/spatial/features")) return response({
+        type: "FeatureCollection", features: [], metadata: { count: 0, truncated: false },
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const composer = screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(composer, { target: { value: "4,5등급만 남겨줘" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "MCP 고급 분석" }));
+
+    await waitFor(() => expect(mcpPayload).toEqual({
+      question: "4,5등급만 남겨줘",
+      columns: ["ADM_NM", "위험성지수_등급"],
+      rows: [["남천2동", 5], ["민락동", 4]],
+    }));
+  });
+
+  it("adds a grounded query result to the next report", async () => {
+    let reportPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "5등급 격자는 몇 개인가?",
+        region: "부산광역시 수영구",
+        answer: "5등급 격자는 13개입니다.",
+        queries: ["SELECT 13 AS count"],
+        results: [{ columns: ["격자수"], rows: [[13]] }],
+        grounded: true,
+      });
+      if (url === "/api/reports" && init?.method === "POST") {
+        reportPayload = JSON.parse(String(init.body));
+        return response({ job_id: "job-material", status: "queued" });
+      }
+      if (url === "/api/reports/job-material") return response({
+        job_id: "job-material", status: "queued", stage: null, progress: 0,
+        result: {}, errors: [],
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const composer = screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(composer, { target: { value: "5등급 격자는 몇 개인가?" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "보고서에 추가" }));
+    expect(screen.getByRole("button", { name: "보고서에서 제외" })).toBeInTheDocument();
+
+    fireEvent.change(composer, { target: { value: "/보고서 작성" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await waitFor(() => expect(reportPayload).not.toBeNull());
+
+    expect(reportPayload).toEqual(expect.objectContaining({
+      materials: [expect.objectContaining({
+        question: "5등급 격자는 몇 개인가?",
+        answer: "5등급 격자는 13개입니다.",
+        queries: ["SELECT 13 AS count"],
+      })],
+    }));
+  });
+
+  it("revises a completed report section from a chat instruction", async () => {
+    let revisionPayload: Record<string, unknown> | null = null;
+    let previewCount = 0;
+    const completedJob = {
+      job_id: "job-complete", status: "completed", stage: "convert", progress: 7,
+      result: { report_md_path: "report.md", revision_count: 0 }, errors: [],
+    };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-complete", status: "queued" });
+      }
+      if (url === "/api/reports/job-complete" && !init?.method) return response(completedJob);
+      if (url === "/api/reports/job-complete/preview") {
+        previewCount += 1;
+        return response({ markdown: previewCount === 1
+          ? "# 보고서\n\n### 6.2 정책 제언\n\n기존 정책 제언"
+          : "# 보고서\n\n### 6.2 정책 제언\n\n수정된 정책 제언" });
+      }
+      if (url === "/api/reports/job-complete/revisions") {
+        revisionPayload = JSON.parse(String(init?.body));
+        return response({ revision: 1, section: "6.2 정책 제언" });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const composer = screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(composer, { target: { value: "/보고서 작성" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    expect(await screen.findByText("완료")).toBeInTheDocument();
+
+    fireEvent.change(composer, { target: { value: "정책 제언 부분을 더 짧게 수정해줘" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await waitFor(() => expect(revisionPayload).toEqual({
+      section: "6.2 정책 제언",
+      instruction: "정책 제언 부분을 더 짧게 수정해줘",
+    }));
+    expect(await screen.findByText("수정된 정책 제언")).toBeInTheDocument();
+  });
+
+  it("edits and saves a completed report directly in the web preview", async () => {
+    let savedMarkdown = "";
+    const completedJob = {
+      job_id: "job-direct", status: "completed", stage: "convert", progress: 7,
+      result: { report_md_path: "report.md", revision_count: 0 }, errors: [],
+    };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-direct", status: "queued" });
+      }
+      if (url === "/api/reports/job-direct" && !init?.method) return response(completedJob);
+      if (url === "/api/reports/job-direct/preview") return response({
+        markdown: savedMarkdown || "# 보고서\n\n기존 보고서 본문\n\n![](/api/reports/job-direct/assets/map.png)",
+      });
+      if (url === "/api/reports/job-direct/content" && !init?.method) return response({
+        markdown: "# 보고서\n\n기존 보고서 본문\n\n![](../figures/map.png)",
+      });
+      if (url === "/api/reports/job-direct/provenance") return response([]);
+      if (url === "/api/reports/job-direct/content" && init?.method === "PUT") {
+        savedMarkdown = JSON.parse(String(init.body)).markdown;
+        completedJob.result = {
+          report_md_path: "report_v2.md",
+          revision_count: 1,
+        };
+        return response({ revision: 1, mode: "direct_edit", section: "전체 보고서" });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서 작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    expect(await screen.findByText("기존 보고서 본문")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "보고서 직접 편집" }));
+    const editor = await screen.findByRole("textbox", { name: "보고서 Markdown 편집" });
+    expect(editor).toHaveValue("# 보고서\n\n기존 보고서 본문\n\n![](../figures/map.png)");
+    fireEvent.change(editor, {
+      target: { value: "# 보고서\n\n웹에서 직접 수정한 보고서 본문" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "편집 내용 저장" }));
+
+    await waitFor(() => expect(savedMarkdown).toBe(
+      "# 보고서\n\n웹에서 직접 수정한 보고서 본문",
+    ));
+    expect(await screen.findByText("웹에서 직접 수정한 보고서 본문")).toBeInTheDocument();
+    expect(screen.getByText("v2")).toBeInTheDocument();
+  });
+
+  it("cancels a direct report edit without saving", async () => {
+    let saveCount = 0;
+    const completedJob = {
+      job_id: "job-cancel", status: "completed", stage: "convert", progress: 7,
+      result: { report_md_path: "report.md", revision_count: 0 }, errors: [],
+    };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-cancel", status: "queued" });
+      }
+      if (url === "/api/reports/job-cancel") return response(completedJob);
+      if (url === "/api/reports/job-cancel/preview") {
+        return response({ markdown: "# 보고서\n\n원래 본문" });
+      }
+      if (url === "/api/reports/job-cancel/content" && !init?.method) {
+        return response({ markdown: "# 보고서\n\n원래 본문" });
+      }
+      if (url === "/api/reports/job-cancel/provenance") return response([]);
+      if (url === "/api/reports/job-cancel/content") {
+        saveCount += 1;
+        return response({});
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서 작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await screen.findByText("원래 본문");
+    fireEvent.click(screen.getByRole("button", { name: "보고서 직접 편집" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "보고서 Markdown 편집" }), {
+      target: { value: "저장하지 않을 내용" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "직접 편집 취소" }));
+
+    expect(screen.queryByRole("textbox", { name: "보고서 Markdown 편집" })).not.toBeInTheDocument();
+    expect(screen.getByText("원래 본문")).toBeInTheDocument();
+    expect(saveCount).toBe(0);
+  });
+
+  it("opens SQL and source rows when a grounded report sentence is clicked", async () => {
+    const completedJob = {
+      job_id: "job-evidence", status: "completed", stage: "convert", progress: 7,
+      result: { report_md_path: "report.md" }, errors: [],
+    };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-evidence", status: "queued" });
+      }
+      if (url === "/api/reports/job-evidence") return response(completedJob);
+      if (url === "/api/reports/job-evidence/preview") return response({
+        markdown: "# 보고서\n\n**1) 남천2동** — 격자 56개, 평균 등급 3.25, 고위험 비율 21.4%",
+      });
+      if (url === "/api/reports/job-evidence/provenance") return response([{
+        id: "s1",
+        sentence: "남천2동 — 격자 56개, 평균 등급 3.25, 고위험 비율 21.4%",
+        grounded: true,
+        stats: [{ path: "데이터개요.총 격자 수", value: 443 }],
+        gpkg_fields: ["FTR_IDN", "SD_NM"],
+        map_context: {
+          region: "부산광역시 수영구",
+          adm_names: ["남천2동"],
+          grades: ["5"],
+        },
+        queries: [{ sql: "SELECT COUNT(*) AS total_count FROM grid", row_count: 1 }],
+      }, {
+        id: "s2",
+        sentence: "기후변화 대응이 필요하다.",
+        grounded: false,
+        stats: [],
+        gpkg_fields: [],
+        queries: [],
+      }]);
+      if (url === "/api/reports/job-evidence/provenance/s1") return response({
+        id: "s1",
+        sentence: "남천2동 — 격자 56개, 평균 등급 3.25, 고위험 비율 21.4%",
+        grounded: true,
+        stats: [{ path: "데이터개요.총 격자 수", value: 443 }],
+        gpkg_fields: ["FTR_IDN", "SD_NM"],
+        map_context: {
+          region: "부산광역시 수영구",
+          adm_names: ["남천2동"],
+          grades: ["5"],
+        },
+        queries: [{
+          sql: "SELECT COUNT(*) AS total_count FROM grid",
+          columns: ["total_count"],
+          rows: [[443]],
+          row_count: 1,
+        }],
+      });
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 56,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: { "5": 13 },
+      });
+      if (url.startsWith("/api/spatial/features")) return response({
+        type: "FeatureCollection", features: [], metadata: { count: 0, truncated: false },
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서 작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    const sentence = await screen.findByRole("button", {
+      name: "근거 보기: 1) 남천2동 — 격자 56개, 평균 등급 3.25, 고위험 비율 21.4%",
+    });
+    fireEvent.click(sentence);
+
+    expect(await screen.findByRole("heading", { name: "문장 근거" })).toBeInTheDocument();
+    expect(screen.getByText("데이터개요.총 격자 수")).toBeInTheDocument();
+    expect(screen.getByText("SELECT COUNT(*) AS total_count FROM grid")).toBeInTheDocument();
+    expect(screen.getByText("FTR_IDN")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "지도에서 보기" }));
+    expect(await screen.findByRole("heading", { name: "공간분석" })).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("focus=%EB%82%A8%EC%B2%9C2%EB%8F%99"),
+      expect.anything(),
+    ));
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("grades=5"),
+      expect.anything(),
+    );
+  });
+
+  it("runs a deterministic regional comparison from the conversation", async () => {
+    let comparisonPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/comparisons") {
+        comparisonPayload = JSON.parse(String(init?.body));
+        return response({
+          regions: ["부산광역시 수영구", "부산광역시 해운대구"],
+          summary: [
+            { region: "부산광역시 수영구", grid_count: 443, avg_grade: 3.12, high_risk_count: 56, high_risk_pct: 12.6 },
+            { region: "부산광역시 해운대구", grid_count: 610, avg_grade: 3.03, high_risk_count: 61, high_risk_pct: 10.0 },
+          ],
+          distribution: {
+            "부산광역시 수영구": [{ grade: "4", count: 43, pct: 9.7 }, { grade: "5", count: 13, pct: 2.9 }],
+            "부산광역시 해운대구": [{ grade: "4", count: 50, pct: 8.2 }, { grade: "5", count: 11, pct: 1.8 }],
+          },
+          queries: ["SELECT region comparison", "SELECT grade distribution"],
+          results: [{
+            columns: ["region", "grid_count", "avg_grade", "high_risk_count", "high_risk_pct"],
+            rows: [["부산광역시 수영구", 443, 3.12, 56, 12.6], ["부산광역시 해운대구", 610, 3.03, 61, 10.0]],
+          }],
+          answer: "부산광역시 수영구의 4·5등급 비율이 12.6%로 가장 높습니다.",
+          grounded: true,
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "수영구와 해운대구를 비교해줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByRole("heading", { name: "지역 비교 분석" })).toBeInTheDocument();
+    expect(comparisonPayload).toEqual({
+      regions: ["부산광역시 수영구", "부산광역시 해운대구"],
+    });
+    expect(screen.getByText("12.6%")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "지도에서 보기: 부산광역시 수영구" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "보고서에 추가" }));
+    expect(screen.getByRole("button", { name: "보고서에서 제외" })).toBeInTheDocument();
+  });
+
+  it("compares a province-wide baseline with a district named in the same province", async () => {
+    let comparisonPayload: Record<string, unknown> | null = null;
+    const gangwonRegions = [
+      { name: "강원특별자치도", districts: ["고성군(강원)"] },
+      { name: "경상남도", districts: ["고성군(경남)"] },
+    ];
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(gangwonRegions);
+      if (url === "/api/comparisons") {
+        comparisonPayload = JSON.parse(String(init?.body));
+        return response({
+          regions: ["강원특별자치도", "강원특별자치도 고성군(강원)"],
+          summary: [
+            { region: "강원특별자치도", grid_count: 30000, avg_grade: 2.8, high_risk_count: 4200, high_risk_pct: 14.0 },
+            { region: "강원특별자치도 고성군(강원)", grid_count: 4108, avg_grade: 3.1, high_risk_count: 1135, high_risk_pct: 27.6 },
+          ],
+          distribution: {
+            "강원특별자치도": [{ grade: "5", count: 1200, pct: 4.0 }],
+            "강원특별자치도 고성군(강원)": [{ grade: "5", count: 300, pct: 7.3 }],
+          },
+          queries: ["SELECT province comparison", "SELECT grade distribution"],
+          results: [],
+          answer: "강원특별자치도 고성군(강원)의 4·5등급 비율이 27.6%입니다.",
+          grounded: true,
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "시·도" })).toHaveValue("강원특별자치도"));
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "강원도 전체 대비 / 강원도 고성군은 어느 수준이야" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByRole("heading", { name: "지역 비교 분석" })).toBeInTheDocument();
+    expect(comparisonPayload).toEqual({
+      regions: ["강원특별자치도", "강원특별자치도 고성군(강원)"],
+    });
+    expect(screen.getAllByText("강원특별자치도 고성군").length).toBeGreaterThan(0);
+    expect(screen.queryByText("강원특별자치도 고성군(강원)")).not.toBeInTheDocument();
+    expect(screen.queryByText("경상남도 고성군(경남)")).not.toBeInTheDocument();
+  });
+
+  it("opens a spatial workspace backed by the selected GPKG region", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid",
+        name: "연안재해 위험 격자",
+        feature_count: 443,
+        geometry_type: "Polygon",
+        source_crs: "EPSG:5179",
+        grade_counts: { "4": 43, "5": 13 },
+      });
+      if (url.startsWith("/api/spatial/features")) return response({
+        type: "FeatureCollection",
+        features: [],
+        metadata: { count: 0, truncated: false },
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "공간분석 열기" }));
+
+    expect(await screen.findByRole("heading", { name: "공간분석" })).toBeInTheDocument();
+    expect(screen.queryByText("GPKG LIVE WORKSPACE")).not.toBeInTheDocument();
+    expect(document.querySelector(".spatial-header svg")).not.toBeInTheDocument();
+    expect(await screen.findByText("연안재해 위험 격자")).toBeInTheDocument();
+    expect(screen.getByText("속성 테이블")).toBeInTheDocument();
+    const workspace = document.querySelector(".chat-app") as HTMLElement;
+    const separator = screen.getByRole("separator", { name: "공간분석 너비 조절" });
+    expect(workspace.style.getPropertyValue("--spatial-width")).toBe("640px");
+    expect(separator).toHaveAttribute("aria-valuenow", "640");
+
+    fireEvent.keyDown(separator, { key: "ArrowLeft" });
+
+    expect(workspace.style.getPropertyValue("--spatial-width")).toBe("656px");
+    expect(separator).toHaveAttribute("aria-valuenow", "656");
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(
+      "region=%EB%B6%80%EC%82%B0%EA%B4%91%EC%97%AD%EC%8B%9C+%EC%88%98%EC%98%81%EA%B5%AC",
+    ), expect.anything());
+  });
+
+  it("folds and resizes the layer pane", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 443,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: { "4": 43, "5": 13 },
+      });
+      if (url.startsWith("/api/spatial/features")) return response({
+        type: "FeatureCollection", features: [], metadata: { count: 0, truncated: false },
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "공간분석 열기" }));
+    await screen.findByRole("heading", { name: "공간분석" });
+
+    const body = document.querySelector(".spatial-body") as HTMLElement;
+    const separator = screen.getByRole("separator", { name: "레이어 창 너비 조절" });
+    expect(body.style.getPropertyValue("--layer-width")).toBe("260px");
+    fireEvent.keyDown(separator, { key: "ArrowRight" });
+    expect(body.style.getPropertyValue("--layer-width")).toBe("276px");
+
+    fireEvent.click(screen.getByRole("button", { name: "레이어 창 접기" }));
+    expect(screen.queryByRole("region", { name: "레이어 창" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "레이어 창 펼치기" }));
+    expect(screen.getByRole("region", { name: "레이어 창" })).toBeInTheDocument();
+  });
+
+  it("renders and filters grid grades by the selected evaluation factor", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 2,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: { "2": 1, "5": 1 },
+        metrics: [
+          { id: "overall", label: "종합 위험", group: "종합", grade_column: "위험성지수_등급", grade_counts: { "2": 1, "5": 1 } },
+          { id: "강풍", label: "강풍", group: "위해성", grade_column: "강풍_등급", grade_counts: { "4": 1, "5": 1 } },
+        ],
+      });
+      if (url.startsWith("/api/spatial/features")) return response({
+        type: "FeatureCollection",
+        features: [{
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: [[[129, 35], [129.01, 35], [129.01, 35.01], [129, 35]]] },
+          properties: { FTR_IDN: "G2", ADM_NM: "남천동", "강풍_등급": 4, "위험성지수_등급": 2 },
+        }],
+        metadata: { count: 1, truncated: false, metric: { id: "강풍", label: "강풍", group: "위해성", grade_column: "강풍_등급" } },
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "공간분석 열기" }));
+    const selector = await screen.findByRole("combobox", { name: "지도 평가항목" });
+    fireEvent.change(selector, { target: { value: "강풍" } });
+    fireEvent.click(screen.getByRole("button", { name: /4등급/ }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("metric=%EA%B0%95%ED%92%8D"),
+      expect.anything(),
+    ));
+    expect(document.querySelector(".map-legend strong")).toHaveTextContent("강풍 등급");
+    expect(screen.getByRole("columnheader", { name: "강풍 등급" })).toBeInTheDocument();
+  });
+
+  it("switches the spatial basemap to satellite imagery", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 0,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: {}, metrics: [],
+      });
+      if (url.startsWith("/api/spatial/features")) return response({
+        type: "FeatureCollection", features: [], metadata: { count: 0, truncated: false },
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "공간분석 열기" }));
+    const satellite = await screen.findByRole("button", { name: "위성영상 배경지도" });
+    fireEvent.click(satellite);
+
+    expect(satellite).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(
+      document.querySelector<HTMLImageElement>('.leaflet-tile[src*="World_Imagery"]'),
+    ).toBeInTheDocument());
+  });
+
+  it("uploads a shapefile annotation layer and labels it by an attribute", async () => {
+    let annotationRequest: RequestInit | undefined;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 0,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: {}, metrics: [],
+      });
+      if (url.startsWith("/api/spatial/features")) return response({
+        type: "FeatureCollection", features: [], metadata: { count: 0, truncated: false },
+      });
+      if (url === "/api/spatial/annotations" && init?.method === "POST") {
+        annotationRequest = init;
+        return response({
+          id: "layer-1", name: "district", feature_count: 1,
+          geometry_type: "Polygon", source_crs: "EPSG:5179", display_crs: "EPSG:4326",
+          columns: ["지역명", "지역코드"], suggested_label_field: "지역명",
+          geojson: {
+            type: "FeatureCollection",
+            features: [{
+              type: "Feature",
+              properties: { 지역명: "광안동", 지역코드: "261401" },
+              geometry: { type: "Polygon", coordinates: [[[129.1, 35.1], [129.11, 35.1], [129.11, 35.11], [129.1, 35.1]]] },
+            }],
+          },
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "공간분석 열기" }));
+    const input = await screen.findByLabelText("지역 annotation 파일 업로드");
+    const files = [
+      new File(["shp"], "district.shp"),
+      new File(["dbf"], "district.dbf"),
+      new File(["prj"], "district.prj"),
+    ];
+    fireEvent.change(input, { target: { files } });
+
+    expect(await screen.findByText("district")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "annotation 표시 필드" })).toHaveValue("지역명");
+    await waitFor(() => expect(document.querySelector(".annotation-label")).toHaveTextContent("광안동"));
+    expect(annotationRequest?.body).toBeInstanceOf(FormData);
+    expect(annotationRequest?.headers).toBeUndefined();
+  });
+
+  it("exports the current spatial map and adds it to report materials", async () => {
+    const exportBodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 32,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: { "4": 32 },
+        metrics: [
+          { id: "overall", label: "종합 위험", group: "종합", grade_column: "위험성지수_등급", grade_counts: { "4": 32 } },
+          { id: "파랑", label: "파랑", group: "위해성", grade_column: "파랑_등급", grade_counts: { "4": 32 } },
+        ],
+      });
+      if (url.startsWith("/api/spatial/features")) return response({
+        type: "FeatureCollection", features: [], metadata: { count: 32, truncated: false },
+      });
+      if (url === "/api/spatial/exports" && init?.method === "POST") {
+        exportBodies.push(JSON.parse(String(init.body)));
+        return response({
+          image_id: "map-1",
+          filename: "부산광역시_수영구_파랑_4등급.png",
+          caption: "부산광역시 수영구 파랑 4등급 공간분석",
+          region: "부산광역시 수영구",
+          metric: "파랑",
+          grades: ["4"],
+          feature_count: 32,
+          image_url: "/api/spatial/exports/map-1",
+          download_url: "/api/spatial/exports/map-1/download",
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "공간분석 열기" }));
+    const selector = await screen.findByRole("combobox", { name: "지도 평가항목" });
+    fireEvent.change(selector, { target: { value: "파랑" } });
+    fireEvent.click(screen.getByRole("button", { name: /4등급/ }));
+    fireEvent.click(screen.getByRole("button", { name: "현재 지도를 보고서에 추가" }));
+
+    expect(await screen.findByRole("button", { name: "현재 지도를 보고서에서 제외" })).toBeInTheDocument();
+    expect(screen.getByText("보고서 자료 1")).toBeInTheDocument();
+    expect(exportBodies[0]).toEqual({
+      region: "부산광역시 수영구",
+      metric: "파랑",
+      grades: ["4"],
+      focus_names: [],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "현재 지도 이미지 저장" }));
+    expect(await screen.findByRole("link", { name: "PNG 다운로드" })).toHaveAttribute(
+      "href",
+      "/api/spatial/exports/map-1/download",
+    );
+  });
+
+  it("does not show static grounded or select-only claims", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "수영구 위험도를 알려줘",
+        region: "부산광역시 수영구",
+        answer: "실제 조회 결과입니다.",
+        queries: ["SELECT 1"],
+        results: [{ columns: ["값"], rows: [[1]] }],
+        grounded: true,
+      });
+      if (url.startsWith("/api/conversations/") && url !== "/api/conversations/") return response({
+        id: "session-1", title: "수영구 위험도", region: "부산광역시 수영구",
+        messages: [], analysis_context: { region: "부산광역시 수영구", grades: [], comparison_regions: [] },
+        materials: [], created_at: "2026-07-15", updated_at: "2026-07-15",
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    const input = await screen.findByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(input, { target: { value: "수영구 위험도를 알려줘" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByText("실제 조회 결과입니다.")).toBeInTheDocument();
+    expect(screen.queryByText("DATA GROUNDED")).not.toBeInTheDocument();
+    expect(screen.queryByText("SELECT ONLY")).not.toBeInTheDocument();
+  });
+
+  it("keeps the newest grade result when older requests finish later", async () => {
+    type FetchResult = { ok: boolean; json: () => Promise<unknown> };
+    const pending: Array<{ url: string; resolve: (value: FetchResult) => void }> = [];
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 443,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: { "4": 43, "5": 13 },
+      });
+      if (url.startsWith("/api/spatial/features")) {
+        return new Promise<FetchResult>((resolve) => pending.push({ url, resolve }));
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    const collection = (name: string, id: string) => ({
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        geometry: { type: "Polygon", coordinates: [[[129, 35], [129.01, 35], [129.01, 35.01], [129, 35]]] },
+        properties: { FTR_IDN: id, ADM_NM: name, "위험성지수_등급": 5 },
+      }],
+      metadata: { count: 1, truncated: false },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "공간분석 열기" }));
+    await screen.findByRole("heading", { name: "공간분석" });
+    await waitFor(() => expect(pending).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: /5등급/ }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: /4등급/ }));
+    await waitFor(() => expect(pending).toHaveLength(3));
+
+    await act(async () => pending[2].resolve(await response(collection("최신결과", "latest"))));
+    expect(await screen.findByText("최신결과")).toBeInTheDocument();
+    await act(async () => pending[1].resolve(await response(collection("이전결과", "stale"))));
+    await act(async () => pending[0].resolve(await response(collection("초기결과", "initial"))));
+
+    await waitFor(() => expect(screen.getByText("최신결과")).toBeInTheDocument());
+    expect(screen.queryByText("이전결과")).not.toBeInTheDocument();
+    expect(screen.queryByText("초기결과")).not.toBeInTheDocument();
+  });
+
+  it("clears the previous map result as soon as the grade filter changes", async () => {
+    type FetchResult = { ok: boolean; json: () => Promise<unknown> };
+    const pending: Array<{ url: string; resolve: (value: FetchResult) => void }> = [];
+    const collection = (name: string, id: string) => ({
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        geometry: { type: "Polygon", coordinates: [[[129, 35], [129.01, 35], [129.01, 35.01], [129, 35]]] },
+        properties: { FTR_IDN: id, ADM_NM: name, "위험성지수_등급": 5 },
+      }],
+      metadata: { count: 1, truncated: false },
+    });
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url.startsWith("/api/spatial/layer")) return response({
+        id: "risk_grid", name: "연안재해 위험 격자", feature_count: 443,
+        geometry_type: "Polygon", source_crs: "EPSG:5179", grade_counts: { "5": 13 },
+      });
+      if (url.startsWith("/api/spatial/features")) {
+        return new Promise<FetchResult>((resolve) => pending.push({ url, resolve }));
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "공간분석 열기" }));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    await act(async () => pending[0].resolve(await response(collection("이전 지도 결과", "old"))));
+    expect(await screen.findByText("이전 지도 결과")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /5등급/ }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+
+    expect(screen.queryByText("이전 지도 결과")).not.toBeInTheDocument();
+    expect(screen.getByText("GPKG 공간 레이어를 조회하고 있습니다.")).toBeInTheDocument();
+  });
+});

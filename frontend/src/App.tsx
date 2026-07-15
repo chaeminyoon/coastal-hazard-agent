@@ -1,0 +1,1530 @@
+import { CSSProperties, FormEvent, isValidElement, KeyboardEvent, lazy, MouseEvent as ReactMouseEvent, ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import {
+  ArrowDownToLine,
+  ArrowUp,
+  BookMarked,
+  BookmarkPlus,
+  Check,
+  ChevronDown,
+  CircleAlert,
+  Code2,
+  Database,
+  FileChartColumn,
+  FileText,
+  FilePenLine,
+  GitCompareArrows,
+  History,
+  Layers3,
+  Link2,
+  Map,
+  MapPinned,
+  MessageSquare,
+  PanelLeft,
+  Plus,
+  Radar,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from "lucide-react";
+
+import {
+  AnalysisContext,
+  api,
+  ChatHistoryItem,
+  ComparisonResult,
+  ConversationSession,
+  ConversationSummary,
+  McpAnalysisResult,
+  QueryResult,
+  Region,
+  ReportJob,
+  ReportMaterial,
+  ProvenanceEntry,
+} from "./api";
+import {
+  conversationTitle,
+  displayRegionName,
+  displayRegionText,
+  gradesFromPrompt,
+  isRegionSelectionRequest,
+  isReportRequest,
+  isRevisionRequest,
+  resolveRegionFromPrompt,
+  resolveRegionsFromPrompt,
+  resolveRevisionSection,
+} from "./conversation";
+import "./styles.css";
+
+const SpatialStudio = lazy(() => import("./SpatialStudio"));
+
+const STAGES = [
+  ["ingest", "데이터"],
+  ["analyze", "분석"],
+  ["visualize", "시각화"],
+  ["narrate", "서술"],
+  ["verify", "검증"],
+  ["compose", "조립"],
+  ["convert", "변환"],
+] as const;
+
+const COMPARISON_GRADE_COLORS: Record<string, string> = {
+  "1": "#22a06b", "2": "#86b94c", "3": "#f3c84b", "4": "#f48a42", "5": "#df4054",
+};
+
+const STARTERS = [
+  "고위험 비율이 가장 높은 읍면동 5곳을 알려줘",
+  "노출성과 취약성 요인을 비교해줘",
+  "/보고서 작성",
+  "/공간분석",
+];
+
+type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  kind: "text" | "loading" | "query" | "comparison" | "report" | "error";
+  text?: string;
+  query?: QueryResult;
+  comparison?: ComparisonResult;
+  report?: ReportJob;
+  preview?: string;
+  provenance?: ProvenanceEntry[];
+  region?: string | null;
+  analysisContext?: AnalysisContext;
+};
+
+let messageSequence = 0;
+const messageId = () => `message-${++messageSequence}`;
+const newConversationId = () => `session-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+function queryMapSelection(result: QueryResult, fallbackGrades: string[]) {
+  const focusNames: string[] = [];
+  const resultGrades: string[] = [];
+  for (const table of result.results) {
+    const placeIndexes = table.columns.flatMap((column, index) => (
+      /^(ADM_NM|읍면동|읍·면·동|행정동|지역|지역명)$/i.test(column) ? [index] : []
+    ));
+    const gradeIndexes = table.columns.flatMap((column, index) => (
+      /(위험성지수.*등급|종합.*등급|risk.*grade|^등급$)/i.test(column) ? [index] : []
+    ));
+    for (const row of table.rows) {
+      for (const index of placeIndexes) {
+        const value = row[index];
+        if (typeof value !== "string") continue;
+        const name = value.trim();
+        if (name && /(동|읍|면)$/.test(name) && !focusNames.includes(name)) focusNames.push(name);
+      }
+      for (const index of gradeIndexes) {
+        const grade = String(row[index] ?? "");
+        if (/^[1-5]$/.test(grade) && !resultGrades.includes(grade)) resultGrades.push(grade);
+      }
+    }
+  }
+  return {
+    focusNames: focusNames.slice(0, 30),
+    grades: fallbackGrades.length ? fallbackGrades : resultGrades.sort(),
+  };
+}
+
+function mcpChartTable(table: QueryResult["results"][number]) {
+  const labelIndex = table.columns.findIndex((column) => (
+    /^(ADM_NM|읍면동|읍·면·동|행정동|지역|지역명|region)$/i.test(column)
+  ));
+  const numericIndexes = table.columns.flatMap((column, index) => (
+    table.rows.some((row) => typeof row[index] === "number" && Number.isFinite(row[index]))
+      ? [index]
+      : []
+  ));
+  const priority = (index: number) => {
+    const column = table.columns[index];
+    if (/(위험성지수.*등급|risk.*grade)/i.test(column)) return 3;
+    if (/(비율|pct|ratio)/i.test(column)) return 2;
+    if (/(지수|등급|score|grade)/i.test(column)) return 1;
+    return 0;
+  };
+  const valueIndex = numericIndexes.sort((left, right) => (
+    priority(right) - priority(left) || left - right
+  ))[0];
+  const indexes = labelIndex >= 0 && valueIndex != null
+    ? [labelIndex, valueIndex]
+    : numericIndexes.slice(0, 3);
+  const selectedIndexes = indexes.length ? indexes : [0];
+  return {
+    columns: selectedIndexes.map((index) => table.columns[index]),
+    rows: table.rows.map((row) => selectedIndexes.map((index) => row[index])),
+  };
+}
+
+function mcpChartLabel(chart: string) {
+  const labels: Record<string, string> = {
+    bar: "막대 차트",
+    stacked_bar: "누적 막대 차트",
+    line: "선 차트",
+    area: "영역 차트",
+    scatter: "산점도",
+    histogram: "히스토그램",
+    boxplot: "상자수염 차트",
+    correlation_heatmap: "상관관계 히트맵",
+    crosstab_heatmap: "교차표 히트맵",
+    missingness: "결측치 차트",
+    small_multiples: "소형 다중 차트",
+  };
+  return labels[chart] || "추천 차트";
+}
+
+function App() {
+  const [regions, setRegions] = useState<Region[]>([]);
+  const [sido, setSido] = useState("");
+  const [district, setDistrict] = useState("");
+  const [input, setInput] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [sending, setSending] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [spatialOpen, setSpatialOpen] = useState(false);
+  const [spatialRegion, setSpatialRegion] = useState<string | null>(null);
+  const [spatialContext, setSpatialContext] = useState("");
+  const [spatialGrades, setSpatialGrades] = useState<string[]>([]);
+  const [spatialFocusNames, setSpatialFocusNames] = useState<string[]>([]);
+  const [analysisContext, setAnalysisContext] = useState<AnalysisContext>({
+    region: null,
+    grades: [],
+    comparison_regions: [],
+  });
+  const [materials, setMaterials] = useState<ReportMaterial[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<ConversationSummary[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [conversationId, setConversationId] = useState(newConversationId);
+  const [spatialWidth, setSpatialWidth] = useState(640);
+  const streamEnd = useRef<HTMLDivElement | null>(null);
+  const eventSources = useRef<EventSource[]>([]);
+
+  useEffect(() => {
+    api.regions()
+      .then((items) => {
+        setRegions(items);
+        if (!items.length) return;
+        const initial = items.find((item) => item.name === "부산광역시") || items[0];
+        setSido(initial.name);
+        setDistrict(initial.districts.includes("수영구") ? "수영구" : initial.districts[0]);
+      })
+      .catch((error) => setLoadError(error.message));
+  }, []);
+
+  useEffect(() => {
+    streamEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages]);
+
+  useEffect(() => () => eventSources.current.forEach((source) => source.close()), []);
+
+  const selected = regions.find((item) => item.name === sido);
+  const region = [sido, district].filter(Boolean).join(" ") || null;
+
+  useEffect(() => {
+    setAnalysisContext((current) => ({ ...current, region }));
+  }, [region]);
+
+  useEffect(() => {
+    const savedMessages = messages.filter((message) => message.kind !== "loading");
+    const firstQuestion = savedMessages.find((message) => message.role === "user" && message.text)?.text;
+    if (!firstQuestion) return;
+    const timer = window.setTimeout(() => {
+      api.saveConversation(conversationId, {
+        title: conversationTitle(displayRegionText(firstQuestion, region ? [region] : [])),
+        region,
+        messages: savedMessages,
+        analysis_context: analysisContext,
+        materials,
+      }).catch(() => undefined);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [analysisContext, conversationId, materials, messages, region]);
+
+  const patchMessage = (id: string, patch: Partial<ChatMessage>) => {
+    setMessages((current) => current.map((message) => (
+      message.id === id ? { ...message, ...patch } : message
+    )));
+  };
+
+  const openSpatial = (
+    targetRegion: string | null,
+    context = "",
+    grades: string[] = [],
+    focusNames: string[] = [],
+  ) => {
+    setSpatialRegion(targetRegion);
+    setSpatialContext(context);
+    setSpatialGrades(grades);
+    setSpatialFocusNames(focusNames);
+    setSpatialOpen(true);
+  };
+
+  const openHistory = async () => {
+    setHistoryOpen(true);
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      setHistoryEntries(await api.conversations());
+    } catch (error) {
+      setHistoryError(error instanceof Error ? error.message : "작업 이력을 불러오지 못했습니다.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const restoreConversation = async (id: string) => {
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      const session: ConversationSession = await api.conversation(id);
+      setConversationId(session.id);
+      setMessages(session.messages as ChatMessage[]);
+      setAnalysisContext(session.analysis_context);
+      setMaterials(session.materials);
+      if (session.region) {
+        const [restoredSido, ...districtParts] = session.region.split(" ");
+        setSido(restoredSido);
+        setDistrict(districtParts.join(" "));
+      } else {
+        setSido("");
+        setDistrict("");
+      }
+      setSpatialOpen(false);
+      setHistoryOpen(false);
+    } catch (error) {
+      setHistoryError(error instanceof Error ? error.message : "대화 세션을 불러오지 못했습니다.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const deleteConversation = async (id: string) => {
+    setHistoryError("");
+    try {
+      await api.deleteConversation(id);
+      setHistoryEntries((current) => current.filter((entry) => entry.id !== id));
+      if (id === conversationId) {
+        setConversationId(newConversationId());
+        setMessages([]);
+        setMaterials([]);
+        setAnalysisContext({ region, grades: [], comparison_regions: [] });
+        setSpatialOpen(false);
+      }
+    } catch (error) {
+      setHistoryError(error instanceof Error ? error.message : "대화 세션을 삭제하지 못했습니다.");
+      throw error;
+    }
+  };
+
+  const refreshReport = async (jobId: string, id: string) => {
+    const report = await api.report(jobId);
+    let preview = "";
+    let provenance: ProvenanceEntry[] = [];
+    if (report.status === "completed") {
+      const [previewResult, provenanceResult] = await Promise.all([
+        api.preview(jobId).catch(() => ({ markdown: "" })),
+        api.provenance(jobId).catch(() => []),
+      ]);
+      preview = previewResult.markdown;
+      provenance = provenanceResult;
+    }
+    patchMessage(id, { kind: "report", report, preview, provenance });
+    return report;
+  };
+
+  const startReport = async (reportRegion: string | null) => {
+    const id = messageId();
+    setMessages((current) => [...current, {
+      id,
+      role: "assistant",
+      kind: "loading",
+      text: "보고서 작업을 준비하고 있습니다.",
+      region: reportRegion,
+    }]);
+    try {
+      const created = await api.createReport({
+        region: reportRegion,
+        use_llm: true,
+        use_judge: true,
+        make_hwpx: true,
+        ...(materials.length ? { materials } : {}),
+      });
+      await refreshReport(created.job_id, id);
+      const source = new EventSource(`/api/reports/${created.job_id}/events`);
+      eventSources.current.push(source);
+      source.addEventListener("stage_completed", () => refreshReport(created.job_id, id));
+      source.addEventListener("job_completed", () => {
+        refreshReport(created.job_id, id);
+        source.close();
+      });
+      source.addEventListener("job_failed", () => {
+        refreshReport(created.job_id, id);
+        source.close();
+      });
+    } catch (error) {
+      patchMessage(id, {
+        kind: "error",
+        text: error instanceof Error ? error.message : "보고서 작업을 시작하지 못했습니다.",
+      });
+    }
+  };
+
+  const askData = async (
+    question: string,
+    queryRegion: string | null,
+    history: ChatHistoryItem[],
+    queryContext: AnalysisContext,
+  ) => {
+    const id = messageId();
+    setMessages((current) => [...current, {
+      id,
+      role: "assistant",
+      kind: "loading",
+      text: "DuckDB에서 근거 데이터를 조회하고 있습니다.",
+      analysisContext: queryContext,
+    }]);
+    try {
+      const query = await api.query({
+        question,
+        region: queryRegion,
+        scope: queryRegion ? "selected_region" : "national",
+        history,
+        analysis_context: queryContext,
+      });
+      patchMessage(id, { kind: "query", query });
+      const mapSelection = queryMapSelection(query, queryContext.grades);
+      const shouldSyncMap = spatialOpen
+        || /(지도|공간|위치|지역|읍면동|고위험|등급)/.test(question)
+        || mapSelection.focusNames.length > 0;
+      if (shouldSyncMap) {
+        setSpatialRegion(query.region || queryRegion);
+        setSpatialContext(question);
+        setSpatialGrades(mapSelection.grades);
+        setSpatialFocusNames(mapSelection.focusNames);
+        setSpatialOpen(true);
+      }
+    } catch (error) {
+      patchMessage(id, {
+        kind: "error",
+        text: error instanceof Error ? error.message : "데이터 질의에 실패했습니다.",
+      });
+    }
+  };
+
+  const compareData = async (question: string, comparisonRegions: string[]) => {
+    const id = messageId();
+    setMessages((current) => [...current, {
+      id,
+      role: "assistant",
+      kind: "loading",
+      text: "두 지역을 동일한 DuckDB 지표로 비교하고 있습니다.",
+    }]);
+    try {
+      const comparison = await api.compare(comparisonRegions);
+      patchMessage(id, { kind: "comparison", comparison, text: question });
+    } catch (error) {
+      patchMessage(id, {
+        kind: "error",
+        text: error instanceof Error ? error.message : "지역 비교에 실패했습니다.",
+      });
+    }
+  };
+
+  const toggleMaterial = (message: ChatMessage) => {
+    if (!message.query && !message.comparison) return;
+    setMaterials((current) => {
+      if (current.some((item) => item.source_id === message.id)) {
+        return current.filter((item) => item.source_id !== message.id);
+      }
+      if (message.comparison) {
+        return [...current, {
+          source_id: message.id,
+          question: message.text || "지역 비교 분석",
+          answer: message.comparison.answer,
+          region: message.comparison.regions.join(" ↔ "),
+          queries: message.comparison.queries,
+          results: message.comparison.results,
+        }];
+      }
+      return [...current, {
+        source_id: message.id,
+        question: message.query!.question,
+        answer: message.query!.answer,
+        region: message.query!.region,
+        queries: message.query!.queries,
+        results: message.query!.results,
+      }];
+    });
+  };
+
+  const addSpatialMaterial = (material: ReportMaterial) => {
+    setMaterials((current) => [
+      ...current.filter((item) => item.source_id !== material.source_id),
+      material,
+    ]);
+  };
+
+  const removeSpatialMaterial = (sourceId: string) => {
+    setMaterials((current) => current.filter((item) => item.source_id !== sourceId));
+  };
+
+  const reviseReport = async (
+    reportMessage: ChatMessage,
+    section: string,
+    instruction: string,
+  ) => {
+    if (!reportMessage.report) return;
+    const id = messageId();
+    setMessages((current) => [...current, {
+      id,
+      role: "assistant",
+      kind: "loading",
+      text: `${section} 섹션을 근거 수치와 대조하며 수정하고 있습니다.`,
+    }]);
+    try {
+      const revision = await api.revise(reportMessage.report.job_id, { section, instruction });
+      const report = await api.report(reportMessage.report.job_id);
+      const preview = (await api.preview(reportMessage.report.job_id)).markdown;
+      const provenance = await api.provenance(reportMessage.report.job_id).catch(() => []);
+      patchMessage(reportMessage.id, { report, preview, provenance });
+      patchMessage(id, {
+        kind: "text",
+        text: `${revision.section} 수정본을 저장했습니다. 원본은 그대로 보존됩니다.`,
+      });
+    } catch (error) {
+      patchMessage(id, {
+        kind: "error",
+        text: error instanceof Error ? error.message : "보고서 부분 수정에 실패했습니다.",
+      });
+    }
+  };
+
+  const saveDirectReport = async (reportMessage: ChatMessage, markdown: string) => {
+    if (!reportMessage.report) return;
+    const jobId = reportMessage.report.job_id;
+    await api.saveReportContent(jobId, markdown);
+    const [report, previewResult, provenance] = await Promise.all([
+      api.report(jobId),
+      api.preview(jobId),
+      api.provenance(jobId).catch(() => []),
+    ]);
+    patchMessage(reportMessage.id, {
+      report,
+      preview: previewResult.markdown,
+      provenance,
+    });
+  };
+
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const prompt = input.trim();
+    if (!prompt || sending) return;
+    const history = messages.flatMap<ChatHistoryItem>((message) => {
+      if (message.role === "user" && message.text) {
+        return [{ role: "user", content: message.text }];
+      }
+      if (message.role === "assistant" && message.kind === "query" && message.query?.answer) {
+        return [{ role: "assistant", content: message.query.answer }];
+      }
+      if (message.role === "assistant" && message.kind === "text" && message.text) {
+        return [{ role: "assistant", content: message.text }];
+      }
+      return [];
+    }).map((item) => ({ ...item, content: item.content.slice(0, 2000) })).slice(-6);
+    const resolvedRegion = resolveRegionFromPrompt(prompt, regions, sido);
+    const comparisonRequest = /(비교|대비)/.test(prompt);
+    const mentionedRegions = resolveRegionsFromPrompt(prompt, regions);
+    const comparisonTargets = comparisonRequest
+      ? mentionedRegions.length >= 2
+        ? mentionedRegions.map((item) => item.label)
+        : mentionedRegions.length === 1 && mentionedRegions[0].label !== region
+          ? [region, mentionedRegions[0].label].filter((item): item is string => Boolean(item))
+          : []
+      : [];
+    const changesPrimaryRegion = Boolean(resolvedRegion && !comparisonRequest);
+    const targetRegion = changesPrimaryRegion ? resolvedRegion!.label : region;
+    const regionChanged = Boolean(changesPrimaryRegion && resolvedRegion!.label !== region);
+    const nextComparisonRegions = comparisonTargets.length >= 2
+      ? comparisonTargets.filter((item) => item !== targetRegion)
+      : changesPrimaryRegion
+        ? []
+        : analysisContext.comparison_regions;
+    const nextAnalysisContext: AnalysisContext = {
+      region: targetRegion,
+      grades: gradesFromPrompt(prompt, analysisContext.grades),
+      comparison_regions: nextComparisonRegions,
+    };
+    const latestReport = [...messages].reverse().find((message) => (
+      message.kind === "report" && message.report?.status === "completed" && message.preview
+    ));
+    const revisionSection = latestReport
+      ? resolveRevisionSection(prompt, latestReport.preview || "")
+      : null;
+    setSending(true);
+    setInput("");
+    setMessages((current) => [...current, {
+      id: messageId(),
+      role: "user",
+      kind: "text",
+      text: prompt,
+    }]);
+    setAnalysisContext(nextAnalysisContext);
+    if (changesPrimaryRegion && resolvedRegion) {
+      setSido(resolvedRegion.sido);
+      setDistrict(resolvedRegion.district);
+      if (regionChanged) {
+        setMessages((current) => [...current, {
+          id: messageId(),
+          role: "assistant",
+          kind: "text",
+          text: `분석 지역을 ${resolvedRegion.label}로 변경했습니다.`,
+        }]);
+      }
+    }
+    if (latestReport && revisionSection) {
+      await reviseReport(latestReport, revisionSection, prompt);
+    } else if (latestReport && isRevisionRequest(prompt)) {
+      setMessages((current) => [...current, {
+        id: messageId(),
+        role: "assistant",
+        kind: "error",
+        text: "수정할 섹션명을 찾지 못했습니다. 보고서의 장 제목을 포함해 요청해 주세요.",
+      }]);
+    } else if (isReportRequest(prompt)) {
+      await startReport(targetRegion);
+    } else if (comparisonRequest && comparisonTargets.length >= 2) {
+      await compareData(prompt, comparisonTargets);
+    } else if (resolvedRegion && isRegionSelectionRequest(prompt)) {
+      if (!regionChanged) {
+        setMessages((current) => [...current, {
+          id: messageId(),
+          role: "assistant",
+          kind: "text",
+          text: `현재 분석 지역이 이미 ${resolvedRegion.label}로 설정되어 있습니다.`,
+        }]);
+      }
+    } else if (prompt.startsWith("/공간분석") || prompt.startsWith("/공간 작업실")) {
+      setSpatialContext("선택 지역 공간자료");
+      setSpatialOpen(true);
+      setMessages((current) => [...current, {
+        id: messageId(),
+        role: "assistant",
+        kind: "text",
+        text: "선택 지역의 GPKG 공간분석을 열었습니다.",
+      }]);
+    } else {
+      if (/(지도|공간|위치|지역|읍면동|고위험|등급)/.test(prompt)) {
+        setSpatialContext(prompt);
+        setSpatialGrades(nextAnalysisContext.grades);
+        setSpatialOpen(true);
+      }
+      await askData(prompt, targetRegion, history, nextAnalysisContext);
+    }
+    setSending(false);
+  };
+
+  const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      submit();
+    }
+  };
+
+  const changeSido = (value: string) => {
+    setSido(value);
+    setDistrict(regions.find((item) => item.name === value)?.districts[0] || "");
+  };
+
+  const startSpatialResize = (event: ReactMouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = spatialWidth;
+    const move = (moveEvent: MouseEvent) => {
+      setSpatialWidth(Math.min(900, Math.max(520, startWidth + startX - moveEvent.clientX)));
+    };
+    const stop = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", stop);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", stop);
+  };
+
+  return (
+    <div
+      className="chat-app"
+      style={{
+        "--spatial-width": `${spatialWidth}px`,
+      } as CSSProperties}
+    >
+      <aside className={`chat-sidebar ${sidebarOpen ? "mobile-open" : ""}`} aria-label="주요 탐색">
+        {sidebarOpen && <button
+          className="sidebar-close"
+          type="button"
+          aria-label="탐색 닫기"
+          onClick={() => setSidebarOpen(false)}
+        >닫기</button>}
+        <a className="product-mark" href="/" aria-label="연안재해 에이전트 새로고침">
+          <img src={new URL("../../ci(white).png", import.meta.url).href} alt="GeoSR" />
+        </a>
+        <button className="new-chat" onClick={() => {
+          setConversationId(newConversationId());
+          setMessages([]);
+          setMaterials([]);
+          setAnalysisContext({ region, grades: [], comparison_regions: [] });
+          setSidebarOpen(false);
+        }}>
+          <Plus size={17} /> 새 대화
+        </button>
+        <div className="sidebar-section">
+          <small>현재 대화</small>
+          <div className="thread-item active"><MessageSquare size={16} /> 연안재해 에이전트</div>
+          <button className="spatial-launch" aria-label="공간분석 열기" onClick={() => {
+            openSpatial(region);
+            setSidebarOpen(false);
+          }}>
+            <Map size={16} /><span><strong>공간분석</strong><small>GPKG 실시간 조회</small></span>
+          </button>
+          <button className="history-launch" aria-label="분석 작업 이력 열기" onClick={() => {
+            openHistory();
+            setSidebarOpen(false);
+          }}>
+            <History size={16} /><span><strong>분석 작업 이력</strong><small>질의·분석·보고서 기록</small></span>
+          </button>
+        </div>
+        <div className="source-card">
+          <div><Database size={16} /><strong>원자료 연결됨</strong></div>
+          <p>DuckDB 분석 테이블</p>
+          <p>GPKG 공간 레이어</p>
+        </div>
+        <div className="sidebar-foot"><ShieldCheck size={15} /> 수치 근거 자동 대조</div>
+      </aside>
+      {sidebarOpen && <button
+        className="sidebar-scrim"
+        type="button"
+        aria-label="탐색 메뉴 배경 닫기"
+        onClick={() => setSidebarOpen(false)}
+      />}
+
+      <main className={`chat-main ${spatialOpen ? "spatial-active" : ""}`}>
+        <header className="chat-header">
+          <button
+            className="mobile-menu"
+            aria-label={sidebarOpen ? "메뉴 닫기" : "메뉴 열기"}
+            aria-expanded={sidebarOpen}
+            onClick={() => setSidebarOpen((current) => !current)}
+          >
+            {sidebarOpen ? "닫기" : "메뉴"}
+          </button>
+          <div className="chat-title">
+            <div><h1>연안재해 에이전트</h1></div>
+          </div>
+          <button className="header-map-button" aria-label="공간분석 표시" onClick={() => openSpatial(region)}>
+            <Layers3 size={15} /> 공간분석
+          </button>
+          <div className={`region-picker ${sido ? "equal-columns" : "national"}`}>
+            <Map size={15} />
+            <label>
+              <span className="sr-only">시·도</span>
+              <select className="region-select" value={sido} onChange={(event) => changeSido(event.target.value)}>
+                <option value="">전국</option>
+                {regions.map((item) => <option key={item.name}>{item.name}</option>)}
+              </select>
+              <ChevronDown size={13} />
+            </label>
+            {sido && <label>
+              <span className="sr-only">시·군·구</span>
+              <select className="region-select" value={district} onChange={(event) => setDistrict(event.target.value)}>
+                <option value="">전체</option>
+                {(selected?.districts || []).map((name) => <option value={name} key={name}>{displayRegionName(name)}</option>)}
+              </select>
+              <ChevronDown size={13} />
+            </label>}
+          </div>
+        </header>
+
+        <section className="chat-scroll" aria-live="polite">
+          <div className="chat-column">
+            {loadError && <div className="notice error"><CircleAlert size={16} /> {loadError}</div>}
+            {messages.length === 0 && <Welcome region={region ? displayRegionName(region) : null} onSelect={setInput} />}
+            {messages.map((message) => (
+              <ChatTurn
+                key={message.id}
+                message={message}
+                region={message.region ?? region}
+                materialSelected={materials.some((item) => item.source_id === message.id)}
+                onToggleMaterial={() => toggleMaterial(message)}
+                onOpenMap={openSpatial}
+                onSaveReport={(markdown) => saveDirectReport(message, markdown)}
+              />
+            ))}
+            <div ref={streamEnd} />
+          </div>
+        </section>
+
+        <div className={`composer-dock ${spatialOpen ? "spatial-active" : ""}`}>
+          <div className="chat-column">
+            <div className="command-strip">
+              <span>빠른 명령</span>
+              {STARTERS.map((starter) => (
+                <button key={starter} onClick={() => setInput(starter)}>{starter}</button>
+              ))}
+            </div>
+            {(analysisContext.grades.length > 0
+              || analysisContext.comparison_regions.length > 0
+              || materials.length > 0) && <div className="analysis-memory">
+              <span><Radar size={12} /> 분석 메모리</span>
+              {analysisContext.grades.length > 0 && <b>{analysisContext.grades.join("·")}등급</b>}
+              {analysisContext.comparison_regions.map((name) => <b key={name}>비교 · {displayRegionName(name)}</b>)}
+              {materials.length > 0 && <b className="material-memory"><BookMarked size={11} /> 보고서 자료 {materials.length}</b>}
+            </div>}
+            <form className="chat-composer" onSubmit={submit}>
+              <textarea
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={onComposerKeyDown}
+                placeholder="연안 데이터에 대해 질문하거나 명령어를 입력하세요"
+                rows={1}
+              />
+              <div className="composer-line">
+                <div className="composer-sources">
+                  <span><Database size={13} /> DuckDB</span>
+                  <span><Layers3 size={13} /> GPKG</span>
+                  <span className="current-region">{region ? displayRegionName(region) : "전국"}</span>
+                </div>
+                <button className="send-button" aria-label="메시지 보내기" disabled={!input.trim() || sending}>
+                  전송
+                </button>
+              </div>
+            </form>
+            <p className="composer-note">답변은 실제 조회 결과를 기반으로 하며, 중요한 수치는 원본 SQL과 함께 확인하세요.</p>
+          </div>
+        </div>
+      </main>
+      {spatialOpen && <>
+        <div
+          className="pane-resizer spatial-resizer"
+          role="separator"
+          aria-label="공간분석 너비 조절"
+          aria-orientation="vertical"
+          aria-valuemin={520}
+          aria-valuemax={900}
+          aria-valuenow={spatialWidth}
+          tabIndex={0}
+          onMouseDown={startSpatialResize}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft") setSpatialWidth((width) => Math.min(900, width + 16));
+            if (event.key === "ArrowRight") setSpatialWidth((width) => Math.max(520, width - 16));
+          }}
+        />
+        <Suspense fallback={<div className="spatial-loading-shell">공간분석을 여는 중입니다.</div>}>
+          <SpatialStudio
+            region={spatialRegion || region}
+            context={spatialContext}
+            focusGrades={spatialGrades}
+            focusNames={spatialFocusNames}
+            reportMaterialIds={materials.map((item) => item.source_id)}
+            onClose={() => {
+              setSpatialOpen(false);
+              setSpatialRegion(null);
+              setSpatialFocusNames([]);
+            }}
+            onAsk={(question) => setInput(question)}
+            onAddReportMaterial={addSpatialMaterial}
+            onRemoveReportMaterial={removeSpatialMaterial}
+          />
+        </Suspense>
+      </>}
+      {historyOpen && <AnalysisHistoryPanel
+        entries={historyEntries}
+        loading={historyLoading}
+        error={historyError}
+        onClose={() => setHistoryOpen(false)}
+        onRestore={restoreConversation}
+        onDelete={deleteConversation}
+      />}
+    </div>
+  );
+}
+
+function AnalysisHistoryPanel({
+  entries,
+  loading,
+  error,
+  onClose,
+  onRestore,
+  onDelete,
+}: {
+  entries: ConversationSummary[];
+  loading: boolean;
+  error: string;
+  onClose: () => void;
+  onRestore: (id: string) => void;
+  onDelete: (id: string) => Promise<void>;
+}) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const handleDelete = async (id: string) => {
+    setDeletingId(id);
+    try {
+      await onDelete(id);
+      setConfirmDeleteId(null);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  return <div className="history-overlay" role="presentation" onMouseDown={(event) => {
+    if (event.target === event.currentTarget) onClose();
+  }}>
+    <aside className="history-panel left-drawer" role="dialog" aria-label="분석 작업 이력" aria-modal="true">
+      <header>
+        <div><span><History size={18} /></span><div><small>ANALYSIS LEDGER</small><h2>분석 작업 이력</h2></div></div>
+        <button type="button" aria-label="분석 작업 이력 닫기" onClick={onClose}>닫기</button>
+      </header>
+      <div className="history-summary"><strong>{entries.length}</strong><span>개의 대화 세션이 저장되어 있습니다.</span></div>
+      <div className="history-list">
+        {loading && <div className="history-state"><span className="status-spinner" /> 대화 세션을 불러오는 중입니다.</div>}
+        {error && <div className="history-state error"><CircleAlert size={15} /> {error}</div>}
+        {!loading && !error && entries.length === 0 && <div className="history-state">아직 저장된 대화 세션이 없습니다.</div>}
+        {!loading && entries.map((entry) => <article className="history-entry conversation" key={entry.id}>
+          <div className="history-entry-top">
+            <time>{formatHistoryTime(entry.updated_at)}</time>
+          </div>
+          <h3>{displayRegionText(entry.title, entry.region ? [entry.region] : [])}</h3>
+          {entry.region && <p className="history-region"><MapPinned size={12} /> {displayRegionName(entry.region)}</p>}
+          {entry.summary && <p className="history-copy">{entry.summary}</p>}
+          <footer>
+            <span>메시지 {entry.message_count}개</span>
+            {confirmDeleteId === entry.id ? <>
+              <button type="button" className="history-cancel" onClick={() => setConfirmDeleteId(null)}>취소</button>
+              <button
+                type="button"
+                className="history-delete confirm"
+                aria-label="대화 삭제 확인"
+                disabled={deletingId === entry.id}
+                onClick={() => handleDelete(entry.id)}
+              >{deletingId === entry.id ? "삭제 중" : "삭제 확인"}</button>
+            </> : <button
+              type="button"
+              className="history-delete"
+              aria-label="대화 삭제"
+              onClick={() => setConfirmDeleteId(entry.id)}
+            >삭제</button>}
+            <button type="button" className="history-continue" aria-label="대화 이어서 열기" onClick={() => onRestore(entry.id)}>이어서 대화</button>
+          </footer>
+        </article>)}
+      </div>
+    </aside>
+  </div>;
+}
+
+function formatHistoryTime(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "시간 정보 없음" : date.toLocaleString("ko-KR", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function Welcome({ region, onSelect }: { region: string | null; onSelect: (value: string) => void }) {
+  return <div className="welcome">
+    <div className="welcome-status">
+      <span><i /> ANALYSIS READY</span>
+      <b><MapPinned size={12} /> {region || "전국"}</b>
+      <em>DuckDB + GPKG</em>
+    </div>
+    <div className="welcome-hero">
+      <div className="welcome-copy">
+        <span className="welcome-kicker">COASTAL ANALYSIS COPILOT</span>
+        <h2>질문에서 근거 있는<br />보고서까지.</h2>
+        <p><strong>{region || "전국"}</strong>의 원자료를 대화로 조회하고, 지도와 수치 근거를 한 흐름에서 확인하세요.</p>
+      </div>
+    </div>
+    <div className="starter-grid">
+      <button onClick={() => onSelect(STARTERS[0])}><span className="starter-number">01</span><Database size={19} /><span><strong>데이터 질의</strong><small>고위험 지역 순위를 실제 값으로 비교</small></span><ArrowUp size={14} /></button>
+      <button onClick={() => onSelect(STARTERS[1])}><span className="starter-number">02</span><FileChartColumn size={19} /><span><strong>요인 분석</strong><small>위험성·노출성·취약성 근거 탐색</small></span><ArrowUp size={14} /></button>
+      <button onClick={() => onSelect(STARTERS[2])}><span className="starter-number">03</span><Sparkles size={19} /><span><strong>/보고서 작성</strong><small>지도·그래프·검증 보고서 자동 생성</small></span><ArrowUp size={14} /></button>
+    </div>
+  </div>;
+}
+
+function ChatTurn({
+  message,
+  region,
+  materialSelected,
+  onToggleMaterial,
+  onOpenMap,
+  onSaveReport,
+}: {
+  message: ChatMessage;
+  region: string | null;
+  materialSelected: boolean;
+  onToggleMaterial: () => void;
+  onOpenMap: (region: string | null, context?: string, grades?: string[], focusNames?: string[]) => void;
+  onSaveReport: (markdown: string) => Promise<void>;
+}) {
+  const user = message.role === "user";
+  return <article className={`chat-turn ${user ? "user-turn" : "assistant-turn"}`}>
+    <div className="turn-body">
+      <div className="turn-meta"><strong>{user ? "나" : "연안재해 에이전트"}</strong></div>
+      {message.kind === "text" && <p className="plain-message">{message.text}</p>}
+      {message.kind === "loading" && <LoadingMessage text={message.text || "처리 중입니다."} />}
+      {message.kind === "error" && <div className="message-error"><CircleAlert size={17} /> {message.text}</div>}
+      {message.kind === "query" && message.query && <QueryMessage
+        result={message.query}
+        materialSelected={materialSelected}
+        onToggleMaterial={onToggleMaterial}
+      />}
+      {message.kind === "comparison" && message.comparison && <ComparisonMessage
+        result={message.comparison}
+        materialSelected={materialSelected}
+        onToggleMaterial={onToggleMaterial}
+        onOpenMap={onOpenMap}
+      />}
+      {message.kind === "report" && message.report && (
+        <ReportMessage
+          job={message.report}
+          preview={message.preview || ""}
+          provenance={message.provenance || []}
+          region={region}
+          onOpenMap={onOpenMap}
+          onSave={onSaveReport}
+        />
+      )}
+    </div>
+  </article>;
+}
+
+function LoadingMessage({ text }: { text: string }) {
+  return <div className="thinking"><span><i /><i /><i /></span><p>{text}</p></div>;
+}
+
+function QueryMessage({
+  result,
+  materialSelected,
+  onToggleMaterial,
+}: {
+  result: QueryResult;
+  materialSelected: boolean;
+  onToggleMaterial: () => void;
+}) {
+  const table = result.results.find((item) => item.columns.length && item.rows.length);
+  const [mcpAnalysis, setMcpAnalysis] = useState<McpAnalysisResult | null>(null);
+  const [selectedMcpChart, setSelectedMcpChart] = useState(0);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpError, setMcpError] = useState("");
+
+  const runMcpAnalysis = async () => {
+    if (!table || mcpLoading) return;
+    setMcpLoading(true);
+    setMcpError("");
+    try {
+      const chartTable = mcpChartTable(table);
+      const analysis = await api.mcpAnalyze({
+        question: result.question,
+        columns: chartTable.columns,
+        rows: chartTable.rows,
+      });
+      setMcpAnalysis(analysis);
+      setSelectedMcpChart(0);
+    } catch (error) {
+      setMcpError(error instanceof Error ? error.message : "MCP 분석에 실패했습니다.");
+    } finally {
+      setMcpLoading(false);
+    }
+  };
+
+  const mcpCharts = mcpAnalysis
+    ? mcpAnalysis.charts?.length ? mcpAnalysis.charts : [mcpAnalysis]
+    : [];
+  const activeMcpChart = mcpCharts[selectedMcpChart] || mcpCharts[0];
+
+  return <div className="query-message">
+    <div className="grounding-line">
+      {result.grounded ? <Check size={14} /> : <CircleAlert size={14} />}
+      {result.grounded ? "조회 결과와 수치 대조 완료" : "수치 확인이 필요한 답변"}
+    </div>
+    <p className="answer-copy">{displayRegionText(result.answer, result.region ? [result.region] : [])}</p>
+    <InlineQueryAnalysis results={result.results} />
+    <div className="query-actions">
+      <button
+        className={`material-toggle ${materialSelected ? "selected" : ""}`}
+        aria-label={materialSelected ? "보고서에서 제외" : "보고서에 추가"}
+        onClick={onToggleMaterial}
+      >
+        {materialSelected ? <BookMarked size={14} /> : <BookmarkPlus size={14} />}
+        {materialSelected ? "보고서에 담김" : "보고서에 추가"}
+      </button>
+      {table && <button
+        className="mcp-analysis-trigger"
+        aria-label="MCP 고급 분석"
+        disabled={mcpLoading}
+        onClick={runMcpAnalysis}
+      >
+        <Sparkles size={14} />
+        {mcpLoading ? "MCP 분석 중…" : "MCP 고급 분석"}
+      </button>}
+    </div>
+    {mcpError && <p className="mcp-analysis-error">{mcpError}</p>}
+    {mcpAnalysis && <section className="mcp-analysis-result">
+      <header>
+        <span><Sparkles size={15} /></span>
+        <div><small>DATA-ANALYZE MCP · {mcpAnalysis.tools_available} TOOLS</small><strong>MCP 추천 시각화</strong></div>
+      </header>
+      {mcpCharts.length > 1 && <div className="mcp-chart-tabs" role="tablist" aria-label="MCP 시각화 선택">
+        {mcpCharts.map((chart, index) => <button
+          key={`${chart.chart}-${chart.chart_url}`}
+          type="button"
+          role="tab"
+          aria-selected={selectedMcpChart === index}
+          onClick={() => setSelectedMcpChart(index)}
+        >{mcpChartLabel(chart.chart)}</button>)}
+      </div>}
+      {activeMcpChart && <>
+        <img src={activeMcpChart.chart_url} alt={`MCP ${mcpChartLabel(activeMcpChart.chart)}`} />
+        <p>{activeMcpChart.reason}</p>
+      </>}
+      <footer>
+        {mcpAnalysis.tool_calls.map((tool) => <code key={tool}>{tool}</code>)}
+      </footer>
+    </section>}
+    {result.results.map((table, index) => <div className="inline-table" key={index}>
+      <div className="card-title"><Database size={15} /> 원본 조회 결과</div>
+      <div className="table-scroll"><table><thead><tr>
+        {table.columns.map((column) => <th key={column}>{column}</th>)}
+      </tr></thead><tbody>
+        {table.rows.map((row, rowIndex) => <tr key={rowIndex}>
+          {row.map((value, cellIndex) => <td key={cellIndex}>{value ?? "—"}</td>)}
+        </tr>)}
+      </tbody></table></div>
+    </div>)}
+    <details className="sql-evidence">
+      <summary><Database size={14} /> 실행 SQL {result.queries.length}개 보기 <ChevronDown size={14} /></summary>
+      {result.queries.map((sql, index) => <pre key={index}>{sql}</pre>)}
+    </details>
+  </div>;
+}
+
+function InlineQueryAnalysis({ results }: { results: QueryResult["results"] }) {
+  const table = results.find((item) => item.columns.length > 0 && item.rows.length > 0);
+  if (!table) return null;
+
+  if (table.rows.length === 1) {
+    const metrics = table.columns.flatMap((column, index) => {
+      const value = table.rows[0][index];
+      return typeof value === "number" && Number.isFinite(value) ? [{ column, value }] : [];
+    }).slice(0, 4);
+    if (!metrics.length) return null;
+    return <section className="inline-analysis inline-metrics" role="group" aria-label="인라인 핵심 지표">
+      <InlineAnalysisTitle label="핵심 수치" />
+      <div>{metrics.map((metric) => <article key={metric.column}>
+        <small>{metric.column}</small>
+        <strong>{formatQueryNumber(metric.value)}</strong>
+      </article>)}</div>
+    </section>;
+  }
+
+  const numericColumns = table.columns.map((_, index) => index).filter((index) => (
+    table.rows.some((row) => typeof row[index] === "number" && Number.isFinite(row[index]))
+  ));
+  if (!numericColumns.length) return null;
+  const labelIndex = table.columns.findIndex((_, index) => (
+    table.rows.some((row) => typeof row[index] === "string")
+  ));
+  const valueIndex = [...numericColumns].reverse().find((index) => index !== labelIndex)
+    ?? numericColumns[numericColumns.length - 1];
+  const bars = table.rows.flatMap((row, index) => {
+    const value = row[valueIndex];
+    if (typeof value !== "number" || !Number.isFinite(value)) return [];
+    const label = labelIndex >= 0 ? row[labelIndex] : row[0] ?? index + 1;
+    return [{ label: String(label), value }];
+  }).slice(0, 8);
+  if (bars.length < 2) return null;
+  const maximum = Math.max(...bars.map((item) => Math.abs(item.value)), 1);
+  const measure = table.columns[valueIndex];
+
+  return <section className="inline-analysis inline-bars">
+    <InlineAnalysisTitle label={`${measure} 비교`} />
+    <div className="inline-bar-chart" role="img" aria-label={`${measure} 인라인 막대 차트`}>
+      {bars.map((item) => <div className="inline-bar-row" key={`${item.label}-${item.value}`}>
+        <span title={item.label}>{item.label}</span>
+        <div><i style={{ width: `${Math.abs(item.value) / maximum * 100}%` }} /></div>
+        <strong>{formatQueryNumber(item.value)}</strong>
+      </div>)}
+    </div>
+  </section>;
+}
+
+function InlineAnalysisTitle({ label }: { label: string }) {
+  return <header className="inline-analysis-title">
+    <span><FileChartColumn size={14} /></span>
+    <div><small>DUCKDB · INLINE VIEW</small><strong>{label}</strong></div>
+  </header>;
+}
+
+function formatQueryNumber(value: number) {
+  return value.toLocaleString("ko-KR", { maximumFractionDigits: 2 });
+}
+
+function ComparisonMessage({
+  result,
+  materialSelected,
+  onToggleMaterial,
+  onOpenMap,
+}: {
+  result: ComparisonResult;
+  materialSelected: boolean;
+  onToggleMaterial: () => void;
+  onOpenMap: (region: string, context?: string, grades?: string[]) => void;
+}) {
+  const maximum = Math.max(...result.summary.map((item) => item.high_risk_pct), 1);
+  return <div className="comparison-message">
+    <div className="comparison-head">
+      <div><span><GitCompareArrows size={18} /></span><div><small>DUCKDB · SAME METRIC</small><h3>지역 비교 분석</h3></div></div>
+      <b><ShieldCheck size={12} /> 검증된 비교</b>
+    </div>
+    <p className="comparison-answer">{displayRegionText(result.answer, result.regions)}</p>
+    <div className="comparison-grid">{result.summary.map((item, index) => {
+      const distribution = result.distribution[item.region] || [];
+      return <article className={index === 0 ? "primary" : ""} key={item.region}>
+        <div className="comparison-region"><span>{String(index + 1).padStart(2, "0")}</span><strong>{displayRegionName(item.region)}</strong></div>
+        <div className="comparison-metrics">
+          <div><small>격자 수</small><strong>{item.grid_count.toLocaleString()}</strong></div>
+          <div><small>평균 등급</small><strong>{item.avg_grade?.toFixed(2) ?? "—"}</strong></div>
+          <div className="risk"><small>4·5등급</small><strong>{item.high_risk_pct.toFixed(1)}%</strong><em>{item.high_risk_count.toLocaleString()}개</em></div>
+        </div>
+        <div className="risk-compare-track"><i style={{ width: `${item.high_risk_pct / maximum * 100}%` }} /></div>
+        <div className="grade-composition" aria-label={`${displayRegionName(item.region)} 등급 분포`}>
+          {distribution.map((grade) => <i
+            key={grade.grade}
+            title={`${grade.grade}등급 ${grade.pct}%`}
+            style={{ width: `${grade.pct}%`, background: COMPARISON_GRADE_COLORS[grade.grade] }}
+          />)}
+        </div>
+        <button
+          className="comparison-map"
+          aria-label={`지도에서 보기: ${displayRegionName(item.region)}`}
+          onClick={() => onOpenMap(item.region, `${displayRegionName(item.region)} 비교 결과`, ["4", "5"])}
+        ><MapPinned size={13} /> 지도에서 보기</button>
+      </article>;
+    })}</div>
+    <div className="comparison-footer">
+      <button
+        className={`material-toggle ${materialSelected ? "selected" : ""}`}
+        aria-label={materialSelected ? "보고서에서 제외" : "보고서에 추가"}
+        onClick={onToggleMaterial}
+      >{materialSelected ? <BookMarked size={14} /> : <BookmarkPlus size={14} />}
+        {materialSelected ? "보고서에 포함됨" : "보고서에 추가"}
+      </button>
+      <details className="comparison-sql"><summary><Database size={13} /> 비교 SQL {result.queries.length}개</summary>
+        {result.queries.map((sql, index) => <pre key={index}>{sql}</pre>)}
+      </details>
+    </div>
+  </div>;
+}
+
+function ReportMessage({
+  job,
+  preview,
+  provenance,
+  region,
+  onOpenMap,
+  onSave,
+}: {
+  job: ReportJob;
+  preview: string;
+  provenance: ProvenanceEntry[];
+  region: string | null;
+  onOpenMap: (region: string | null, context?: string, grades?: string[], focusNames?: string[]) => void;
+  onSave: (markdown: string) => Promise<void>;
+}) {
+  const result = job.result || {};
+  const figures = (result.figures || {}) as Record<string, string>;
+  const completed = job.status === "completed";
+  const failed = job.status === "failed";
+  const [selectedEvidence, setSelectedEvidence] = useState<ProvenanceEntry | null>(null);
+  const [evidenceLoading, setEvidenceLoading] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [editLoading, setEditLoading] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState("");
+
+  const beginEditing = async () => {
+    setEditLoading(true);
+    setEditError("");
+    try {
+      const source = await api.reportContent(job.job_id);
+      setDraft(source.markdown);
+      setEditing(true);
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : "편집 원문을 불러오지 못했습니다.");
+    } finally {
+      setEditLoading(false);
+    }
+  };
+
+  const cancelEditing = () => {
+    setEditing(false);
+    setDraft("");
+    setEditError("");
+  };
+
+  const saveEditing = async () => {
+    if (!draft.trim() || draft === preview || editSaving) return;
+    setEditSaving(true);
+    setEditError("");
+    try {
+      await onSave(draft);
+      setEditing(false);
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : "보고서 저장에 실패했습니다.");
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const showEvidence = async (entry: ProvenanceEntry) => {
+    setSelectedEvidence(entry);
+    if (!entry.grounded) return;
+    setEvidenceLoading(true);
+    try {
+      setSelectedEvidence(await api.provenanceDetail(job.job_id, entry.id));
+    } catch {
+      setSelectedEvidence(entry);
+    } finally {
+      setEvidenceLoading(false);
+    }
+  };
+
+  return <div className="report-message">
+    <div className="report-intro">
+      <div><span className="report-icon"><FileText size={19} /></span><div><strong>{region ? displayRegionName(region) : "전국"} 연안재해 위험평가</strong><p>{completed ? "보고서 작성이 완료되었습니다." : failed ? "보고서 작업이 중단되었습니다." : "보고서 작업을 준비하고 있습니다."}</p></div></div>
+      <span className={`status-badge ${completed ? "complete" : failed ? "failed" : "running"}`}>
+        {completed ? <Check size={13} /> : <span className="status-spinner" />}
+        {completed ? "완료" : failed ? "실패" : "작성 중"}
+      </span>
+    </div>
+    <div className="stage-track">
+      {STAGES.map(([key, label], index) => {
+        const done = job.progress > index;
+        const active = job.stage === key && job.status === "running";
+        return <div className={`${done ? "done" : ""} ${active ? "active" : ""}`} key={key}>
+          <span>{done ? <Check size={12} /> : index + 1}</span><small>{label}</small>
+        </div>;
+      })}
+    </div>
+    {result.analysis_trace && <div className="data-trace"><Database size={14} /> DuckDB 조회 <strong>{result.analysis_trace.query_count}회</strong><span />GPKG 공간 레이어 반영</div>}
+    {Object.keys(figures).length > 0 && <InlineFigures figures={figures} jobId={job.job_id} />}
+    {failed && <div className="message-error"><CircleAlert size={16} /> {job.errors.join(" · ")}</div>}
+    {completed && <>
+      <div className="report-actions">
+        <div><ShieldCheck size={15} /><span>최종 수치 검증</span><strong>{result.verify_trace?.result === "passed" ? "통과" : "폴백 적용"}</strong></div>
+        {preview && <button
+          type="button"
+          className="report-edit-button"
+          aria-label="보고서 직접 편집"
+          disabled={editing || editLoading}
+          onClick={beginEditing}
+        ><FilePenLine size={15} /> {editLoading ? "원문 불러오는 중…" : "직접 편집"}</button>}
+        <a href={`/api/reports/${job.job_id}/download/md`}><ArrowDownToLine size={15} /> Markdown</a>
+        {result.report_hwpx_path && <a href={`/api/reports/${job.job_id}/download/hwpx`}><ArrowDownToLine size={15} /> HWPX</a>}
+      </div>
+      <div className="revision-hint"><FilePenLine size={14} /><span><strong>두 가지 편집</strong> 위 버튼으로 직접 수정하거나, “정책 제언을 더 짧게”처럼 대화로 요청하세요.</span>{Number(result.revision_count || 0) > 0 && <b>v{Number(result.revision_count) + 1}</b>}</div>
+      {editError && !editing && <p className="report-editor-error standalone"><CircleAlert size={13} /> {editError}</p>}
+      {editing && <section className="report-editor">
+        <header>
+          <div><span><FilePenLine size={16} /></span><div><small>MARKDOWN WORKSPACE</small><strong>보고서 원고 직접 편집</strong></div></div>
+          <b>v{Number(result.revision_count || 0) + 2} 초안</b>
+        </header>
+        <div className="report-editor-note"><ShieldCheck size={13} /><span>새로 입력한 수치와 지역명은 저장 전에 원자료 근거와 자동 대조됩니다.</span></div>
+        <label className="sr-only" htmlFor={`report-editor-${job.job_id}`}>보고서 Markdown 편집</label>
+        <textarea
+          id={`report-editor-${job.job_id}`}
+          aria-label="보고서 Markdown 편집"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          spellCheck={false}
+        />
+        {editError && <p className="report-editor-error"><CircleAlert size={13} /> {editError}</p>}
+        <footer>
+          <span>{draft.length.toLocaleString()}자 · 원본은 별도 보존</span>
+          <div>
+            <button type="button" aria-label="직접 편집 취소" onClick={cancelEditing}>취소</button>
+            <button
+              type="button"
+              className="primary"
+              aria-label="편집 내용 저장"
+              disabled={!draft.trim() || draft === preview || editSaving}
+              onClick={saveEditing}
+            >{editSaving ? "검증·저장 중…" : "새 버전으로 저장"}</button>
+          </div>
+        </footer>
+      </section>}
+      {preview && !editing && <details className="inline-report" open>
+        <summary>보고서 본문 미리보기 <ChevronDown size={15} /></summary>
+        <div className="provenance-legend">
+          <Link2 size={13} />
+          <span>밑줄 친 문장을 누르면 데이터 근거를 확인할 수 있습니다.</span>
+          <strong>{provenance.filter((entry) => entry.grounded).length}개 연결</strong>
+        </div>
+        <div className={`evidence-layout ${selectedEvidence ? "with-panel" : ""}`}>
+          <div className="markdown-preview"><ReactMarkdown components={{
+            p: ({ children }) => (
+              <EvidenceParagraph entries={provenance} onSelect={showEvidence}>
+                {children}
+              </EvidenceParagraph>
+            ),
+            li: ({ children }) => (
+              <EvidenceParagraph as="li" entries={provenance} onSelect={showEvidence}>
+                {children}
+              </EvidenceParagraph>
+            ),
+          }}>{preview}</ReactMarkdown></div>
+          {selectedEvidence && <EvidencePanel
+            entry={selectedEvidence}
+            loading={evidenceLoading}
+            onClose={() => setSelectedEvidence(null)}
+            onOpenMap={onOpenMap}
+          />}
+        </div>
+      </details>}
+    </>}
+  </div>;
+}
+
+function EvidenceParagraph({
+  children,
+  entries,
+  onSelect,
+  as = "p",
+}: {
+  children: ReactNode;
+  entries: ProvenanceEntry[];
+  onSelect: (entry: ProvenanceEntry) => void;
+  as?: "p" | "li";
+}) {
+  const Tag = as;
+  const plain = evidenceText(children);
+
+  const parts = plain.split(/(?<=[.!?])\s+/);
+  const matches = parts.map((part) => entries.find((candidate) => (
+    normalizeEvidenceSentence(candidate.sentence) === normalizeEvidenceSentence(part.trim())
+  )));
+  if (!matches.some(Boolean)) return <Tag>{children}</Tag>;
+
+  return <Tag>{parts.map((part, index) => {
+    const sentence = part.trim();
+    const entry = matches[index];
+    if (!entry) return <span key={index}>{part}</span>;
+    return <span key={entry.id}>
+      <button
+        type="button"
+        className={`evidence-sentence ${entry.grounded ? "grounded" : "general"}`}
+        aria-label={`${entry.grounded ? "근거 보기" : "설명 보기"}: ${sentence}`}
+        onClick={() => onSelect(entry)}
+      >
+        {sentence}
+      </button>{index < parts.length - 1 ? " " : ""}
+    </span>;
+  })}</Tag>;
+}
+
+function evidenceText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(evidenceText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return evidenceText(node.props.children);
+  return "";
+}
+
+function normalizeEvidenceSentence(value: string) {
+  return value
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function EvidencePanel({
+  entry,
+  loading,
+  onClose,
+  onOpenMap,
+}: {
+  entry: ProvenanceEntry;
+  loading: boolean;
+  onClose: () => void;
+  onOpenMap: (region: string | null, context?: string, grades?: string[], focusNames?: string[]) => void;
+}) {
+  return <aside className="evidence-panel" aria-live="polite">
+    <header>
+      <div><Link2 size={15} /><h3>문장 근거</h3></div>
+      <button type="button" aria-label="근거 패널 닫기" onClick={onClose}>닫기</button>
+    </header>
+    <p className="evidence-quote">{entry.sentence}</p>
+    <span className={`evidence-status ${entry.grounded ? "grounded" : "general"}`}>
+      {entry.grounded ? <><ShieldCheck size={12} /> 데이터 근거 연결</> : "일반 서술"}
+    </span>
+    {entry.grounded && entry.map_context?.region && <button
+      type="button"
+      className="evidence-map-button"
+      aria-label="지도에서 보기"
+      onClick={() => onOpenMap(
+        entry.map_context!.region,
+        entry.sentence,
+        entry.map_context!.grades,
+        entry.map_context!.adm_names,
+      )}
+    ><MapPinned size={13} /> 지도에서 보기</button>}
+    {!entry.grounded && <p className="evidence-note">
+      정량값을 주장하지 않는 배경·방법 설명으로, 특정 통계나 SQL에 연결하지 않았습니다.
+    </p>}
+    {entry.stats.length > 0 && <section>
+      <h4>일치한 통계값</h4>
+      {entry.stats.map((stat) => <div className="evidence-stat" key={stat.path}>
+        <span>{stat.path}</span><strong>{String(stat.value)}</strong>
+      </div>)}
+    </section>}
+    {entry.gpkg_fields.length > 0 && <section>
+      <h4>GPKG 원천 필드</h4>
+      <div className="field-chips">{entry.gpkg_fields.map((field) => <code key={field}>{field}</code>)}</div>
+    </section>}
+    {loading && <div className="evidence-loading"><span className="status-spinner" /> 원본 행 조회 중</div>}
+    {!loading && entry.queries.map((query, index) => <section className="evidence-query" key={`${query.sql}-${index}`}>
+      <h4><Code2 size={13} /> 실행 SQL</h4>
+      <pre>{query.sql}</pre>
+      {query.error && <p className="evidence-error">조회 실패: {query.error}</p>}
+      {query.columns && <div className="evidence-result"><table><thead><tr>
+        {query.columns.map((column) => <th key={column}>{column}</th>)}
+      </tr></thead><tbody>
+        {(query.rows || []).map((row, rowIndex) => <tr key={rowIndex}>
+          {row.map((value, cellIndex) => <td key={cellIndex}>{String(value ?? "—")}</td>)}
+        </tr>)}
+      </tbody></table></div>}
+    </section>)}
+  </aside>;
+}
+
+function InlineFigures({ figures, jobId }: { figures: Record<string, string>; jobId: string }) {
+  const entries = Object.entries(figures);
+  const riskMap = entries.find(([key]) => key === "risk_map");
+  const charts = entries.filter(([key]) => key !== "risk_map");
+  const assetUrl = (path: string) => `/api/reports/${jobId}/assets/${path.replaceAll("\\", "/").split("/").pop()}`;
+
+  return <div className="inline-visuals">
+    {riskMap && <figure className="spatial-figure">
+      <img src={assetUrl(riskMap[1])} alt="GPKG 기반 연안재해 위험지도" />
+      <figcaption><span><Layers3 size={14} /> GPKG SPATIAL LAYER</span><strong>연안재해 위험도 공간 분포</strong></figcaption>
+    </figure>}
+    {charts.length > 0 && <div className="chart-strip">{charts.map(([key, path]) => <figure key={key}>
+      <img src={assetUrl(path)} alt={key} />
+      <figcaption>{key.replaceAll("_", " ")}</figcaption>
+    </figure>)}</div>}
+  </div>;
+}
+
+export default App;

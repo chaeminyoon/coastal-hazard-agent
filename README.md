@@ -1,0 +1,163 @@
+# Coastal Hazard Intelligence Agent
+
+> DuckDB의 정형 분석, GeoPackage 공간정보, LLM 보고서 작성을 하나의 대화형 웹 경험으로 연결한 연안재해 의사결정 지원 시스템
+
+![공간분석 위성영상과 Shapefile annotation](docs/assets/spatial-analysis-satellite.png)
+
+## 프로젝트 개요
+
+연안재해 분석은 통계표, 공간 격자, 분석 그래프와 보고서가 서로 다른 도구에 흩어져 있어 결과를 설명하고 재사용하기 어렵다. 이 프로젝트는 사용자가 GPT처럼 질문하면 실제 DuckDB와 GPKG를 조회하고, 같은 대화 안에서 지도 분석과 근거 검증, 보고서 작성까지 이어지도록 설계했다.
+
+핵심 원칙은 세 가지다.
+
+- **Data grounded**: 답변 수치를 LLM 기억이 아니라 실행된 SQL 결과에서 가져온다.
+- **Spatially connected**: 질문에 포함된 지역·등급·평가항목을 공간분석 지도에 즉시 반영한다.
+- **Traceable report**: 보고서 문장과 통계, SQL, 지도 위치를 다시 추적할 수 있게 한다.
+
+## 주요 기능
+
+| 기능 | 사용자가 하는 일 | 시스템이 수행하는 일 |
+|---|---|---|
+| 데이터 질의 | “수영구 4·5등급 비율을 알려줘” | 지역 문맥을 해석하고 DuckDB SQL을 실행해 표·수치·SQL을 인라인 표시 |
+| 지역 비교 | 두 지역의 위험 수준 비교 요청 | 동일 지표와 등급 기준으로 두 지역을 조회하고 검증된 비교 카드 생성 |
+| 평가항목 공간분석 | 종합 위험, 위해성, 노출성, 취약성 등의 항목 선택 | 선택한 GPKG 등급 컬럼만 조회해 격자 색상·범례·속성표를 동기화 |
+| 대화–지도 연동 | 특정 읍면동이나 위험등급을 질문 | 대화에서 추출한 지역·등급을 지도 필터와 포커스에 즉시 반영 |
+| 위성지도·annotation | 위성영상 선택 또는 Shapefile 업로드 | Esri World Imagery 전환, SHP 좌표계 변환, 속성 필드 기반 상시 라벨 표시 |
+| MCP 고급분석 | 데이터 카드에서 고급분석 실행 | 조회 결과만 CSV로 전달하고 추천 시각화 후보와 그래프를 인라인 제공 |
+| 보고서 자동 작성 | `/보고서 작성` 입력 | ingest → analyze → visualize → narrate → verify → compose → convert 파이프라인 실행 |
+| 근거 추적 | 보고서 문장 선택 | 연결 통계, SQL, GPKG 필드와 지도 위치를 문장 단위로 표시 |
+| 보고서 편집 | 웹에서 Markdown 수정 또는 채팅으로 장 수정 | 수치·지역명을 다시 검증하고 원본을 보존한 새 버전으로 저장 |
+| 지도 이미지 활용 | 현재 공간분석 화면을 저장하거나 보고서에 추가 | 선택 항목·등급 기준의 PNG를 생성하고 보고서 자료로 연결 |
+| 세션·작업 이력 | 이전 대화를 불러와 후속 질문 | 대화, 분석 문맥, 보고서와 MCP 작업 이력을 저장·복원·삭제 |
+
+각 기능의 요청부터 데이터 처리, 화면 반영까지의 상세 흐름은 [기능 구현 상세](docs/FEATURES.md)에서 확인할 수 있다.
+
+## 시스템 구조
+
+```mermaid
+flowchart LR
+    U[사용자 대화] --> UI[React 대화형 UI]
+    UI --> API[FastAPI]
+    API --> Q[Query Service]
+    API --> S[Spatial Service]
+    API --> R[Report Service]
+    API --> M[MCP Bridge]
+    Q --> D[(DuckDB)]
+    S --> G[(GeoPackage)]
+    S --> A[Shapefile annotation]
+    R --> L[LangGraph 보고서 파이프라인]
+    M --> C[Data-Analyze-MCP]
+    D --> V[수치·표·SQL]
+    G --> V
+    A --> V
+    L --> O[Markdown·HWPX]
+    C --> O2[추천 차트]
+    V --> UI
+    O --> UI
+    O2 --> UI
+```
+
+프런트엔드는 분석 상태를 대화 세션 단위로 유지한다. 백엔드는 원본 DuckDB와 GPKG를 읽기 전용으로 조회하며, 생성된 보고서·차트·지도와 이력만 데모 프로젝트의 `outputs`에 저장한다.
+
+## 기술 스택
+
+- **Frontend**: React 19, TypeScript, Vite, React Leaflet, Lucide
+- **Backend**: Python 3.12, FastAPI, Pydantic, SSE
+- **Data**: DuckDB, pandas, GeoPandas, Pyogrio, GeoPackage
+- **Agent**: LangGraph, OpenAI/Anthropic 호환 서술 단계
+- **Documents**: Markdown, HWPX 변환
+- **Advanced analysis**: Model Context Protocol, Data-Analyze-MCP
+- **Quality**: Pytest, Vitest, Testing Library, TypeScript, Ruff, Playwright
+
+## 설계에서 해결한 문제
+
+### 1. LLM 수치 환각 방지
+
+질문의 답은 SQL 조회 결과를 먼저 만든 뒤 LLM이 이를 설명하도록 제한했다. 응답에는 실행 SQL과 원본 결과표를 함께 남기며, 서술에 나온 수치를 결정적으로 대조한다. 검증 실패 시 재작성하거나 기본 서술로 대체한다.
+
+### 2. 공간 필터의 즉시성
+
+지역, 평가항목, 위험등급을 단일 상태로 관리해 사용자가 5등급을 누르면 직전 상태가 아니라 현재 선택 상태로 GPKG를 다시 조회한다. 대화에서 추출한 읍면동과 등급도 동일한 상태에 반영한다.
+
+### 3. 보고서의 감사 가능성
+
+보고서 생성만으로 끝내지 않고 문장별 근거 레코드를 만든다. 사용자는 문장을 선택해 연결된 통계 경로, SQL, 결과 행, GPKG 필드와 지도 위치를 다시 확인할 수 있다.
+
+### 4. 정형·공간·문서 워크플로 통합
+
+DuckDB 조회 결과는 채팅 카드와 MCP 차트로, GPKG 결과는 인라인 지도와 보고서 이미지로, 검증된 분석 결과는 Markdown·HWPX 보고서로 연결된다. 사용자가 도구 사이에서 데이터를 수동 복사할 필요가 없도록 한 것이 핵심이다.
+
+## 검증 현황
+
+현재 버전에서 다음 검증을 통과했다.
+
+- Backend Pytest: **51 passed**
+- Frontend Vitest: **44 passed**
+- TypeScript `tsc --noEmit`: 통과
+- Vite production build: 통과
+- Playwright 실제 브라우저 확인: 위성 타일 전환, SHP 업로드, annotation 라벨 표시, 콘솔 오류 0건
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+cd .\frontend
+npm test
+npm run build
+```
+
+## 실행 방법
+
+이 저장소는 웹 데모 계층이다. 평가 원자료와 보고서 엔진은 보안·용량 문제로 포함하지 않으며, 별도의 `Coastal-Assessment-Agent` 작업 폴더가 필요하다.
+
+```powershell
+# 예시 배치
+D:\2026-에이전트          # 원본 분석 엔진·DuckDB·GPKG
+D:\2026-에이전트(데모)    # 이 웹 프로젝트
+
+cd 'D:\2026-에이전트(데모)'
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+cd .\frontend
+npm install
+npm run build
+cd ..
+
+$env:COASTAL_AGENT_ROOT = 'D:\2026-에이전트'
+.\run.ps1
+```
+
+브라우저에서 `http://127.0.0.1:8000`을 연다.
+
+### MCP 고급분석 설치
+
+```powershell
+New-Item -ItemType Directory -Force .\vendor | Out-Null
+git clone https://github.com/chaeminyoon/Data-Analyze-MCP.git .\vendor\Data-Analyze-MCP
+git -C .\vendor\Data-Analyze-MCP checkout 546746f0197de7d2e4655c1805a80e354e0e4815
+.\scripts\setup_mcp.ps1
+```
+
+MCP 서버는 메인 앱과 분리된 `.venv-mcp`를 사용한다.
+
+## 데이터 및 보안
+
+- `.env`, API 키, 원본 `.xlsx`, `.gpkg`, 생성 보고서와 사용자 대화 이력은 Git에 포함하지 않는다.
+- 저장소만으로는 실제 기관 데이터를 재현할 수 없다.
+- 업로드 annotation은 ZIP 또는 `.shp·.shx·.dbf·.prj·.cpg` 묶음을 지원하며, 최대 50MB·5,000개 피처로 제한한다.
+- 위성 배경지도는 Esri World Imagery 서비스와 제공자 attribution을 사용한다.
+
+## 프로젝트 구조
+
+```text
+backend/coastal_web/     FastAPI API, 질의·공간·보고서 서비스
+frontend/src/            React 대화 UI와 공간분석 화면
+tests/                   백엔드 API·서비스 회귀 테스트
+docs/                    기능별 포트폴리오 문서와 공개 이미지
+scripts/                 MCP 설치 및 운영 보조 스크립트
+outputs/                 작업 결과·이력·업로드 파일 (Git 제외)
+run.ps1                  빌드 확인 후 단일 서버 실행
+```
+
+## 구현 범위
+
+본 저장소는 실제 업무 데이터를 공개하지 않고도 시스템 설계와 구현 방식을 검토할 수 있도록 만든 포트폴리오 저장소다. 원자료 스키마와 접근 권한이 제공되면 동일한 서비스 계층을 통해 실제 분석 기능을 실행할 수 있다.

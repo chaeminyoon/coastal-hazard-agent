@@ -1,0 +1,556 @@
+import sys
+import subprocess
+from pathlib import Path
+
+import pytest
+
+WEB_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(WEB_ROOT / "backend"))
+
+from coastal_web.services import QueryService, ReportManager  # noqa: E402
+
+
+class FakeEngine:
+    def run(self, sql, limit=200):
+        if "DISTINCT SD_NM" in sql:
+            return ["SD_NM", "SGG_NM"], [
+                ("부산광역시", "수영구"),
+                ("부산광역시", "해운대구"),
+                ("전라남도", "여수시"),
+            ]
+        return ["지역", "고위험비율"], [("남천2동", 21.4)]
+
+
+def test_query_service_returns_regions_and_raw_query_results():
+    captured = {}
+
+    def fake_ask(question, engine):
+        captured["question"] = question
+        return {
+            "answer": "남천2동이 21.4%로 가장 높다.",
+            "queries": ["SELECT region, high_pct FROM grid"],
+            "grounded": True,
+        }
+
+    service = QueryService(engine_factory=FakeEngine, ask_fn=fake_ask)
+
+    assert service.regions()[0] == {
+        "name": "부산광역시",
+        "districts": ["수영구", "해운대구"],
+    }
+    response = service.ask(
+        "고위험 비율이 가장 높은 읍면동은?",
+        region="부산광역시 수영구",
+        analysis_context={
+            "region": "부산광역시 수영구",
+            "grades": ["5"],
+            "comparison_regions": ["부산광역시 해운대구"],
+        },
+        history=[
+            {"role": "user", "content": "4·5등급 현황을 알려줘"},
+            {"role": "assistant", "content": "고위험 격자를 조회했습니다."},
+        ],
+    )
+
+    assert "부산광역시 수영구" in captured["question"]
+    assert "최근 대화 맥락" in captured["question"]
+    assert "4·5등급 현황을 알려줘" in captured["question"]
+    assert "이전 답변의 수치를 재사용하지" in captured["question"]
+    assert "구조화된 분석 상태" in captured["question"]
+    assert "위험성지수 5등급" in captured["question"]
+    assert "부산광역시 해운대구" in captured["question"]
+    assert "원자료 값을 주 설명" in captured["question"]
+    assert "단위 메타데이터가 미제공" in captured["question"]
+    assert "비교 기준값" in captured["question"]
+    assert "표준화 값은 보조 근거" in captured["question"]
+    assert response["question"] == "고위험 비율이 가장 높은 읍면동은?"
+    assert response["results"] == [
+        {"columns": ["지역", "고위험비율"], "rows": [["남천2동", 21.4]]}
+    ]
+
+
+def test_query_service_compares_regions_with_the_same_duckdb_metrics():
+    class CompareEngine:
+        def run(self, sql, limit=200):
+            if "GROUP BY region_label, grade" in sql:
+                return ["region", "grade", "count", "pct"], [
+                    ("부산광역시 수영구", 4, 43, 9.7),
+                    ("부산광역시 해운대구", 4, 50, 8.2),
+                ]
+            return [
+                "region", "grid_count", "avg_grade", "high_risk_count", "high_risk_pct"
+            ], [
+                ("부산광역시 수영구", 443, 3.12, 56, 12.6),
+                ("부산광역시 해운대구", 610, 3.03, 61, 10.0),
+            ]
+
+    service = QueryService(engine_factory=CompareEngine, ask_fn=lambda *_args, **_kwargs: {})
+
+    result = service.compare(["부산광역시 수영구", "부산광역시 해운대구"])
+
+    assert result["grounded"] is True
+    assert result["summary"][0] == {
+        "region": "부산광역시 수영구",
+        "grid_count": 443,
+        "avg_grade": 3.12,
+        "high_risk_count": 56,
+        "high_risk_pct": 12.6,
+    }
+    assert result["distribution"]["부산광역시 수영구"] == [
+        {"grade": "4", "count": 43, "pct": 9.7}
+    ]
+    assert len(result["queries"]) == 2
+    assert "수영구" in result["queries"][0]
+    assert "해운대구" in result["queries"][0]
+
+
+class FakeGraph:
+    def __init__(self):
+        self.initial_state = None
+
+    def stream(self, state, stream_mode):
+        self.initial_state = state
+        assert stream_mode == "updates"
+        yield {"ingest": {"region_label": state["region"], "errors": []}}
+        yield {
+            "analyze": {
+                "stats": {"데이터개요": {"총 격자 수": 443}},
+                "analysis_trace": {
+                    "query_count": 2,
+                    "queries": [{
+                        "sql": (
+                            'SELECT COUNT(*) AS total_count FROM grid '
+                            'WHERE "SD_NM" = \'부산광역시\''
+                        ),
+                        "status": "ok",
+                        "row_count": 1,
+                    }],
+                },
+            }
+        }
+        figure_path = Path(state["figure_dir"]) / "risk_map.png"
+        figure_path.write_bytes(b"png")
+        yield {"visualize": {"figures": {"risk_map": str(figure_path)}}}
+        yield {"verify": {"verify_passed": True, "verify_trace": {"result": "passed"}}}
+        md_path = Path(state["report_dir"]) / "report.md"
+        hwpx_path = Path(state["report_dir"]) / "report.hwpx"
+        md_path.write_text("# 검증 보고서", encoding="utf-8")
+        hwpx_path.write_bytes(b"hwpx")
+        yield {"compose": {"report_md_path": str(md_path)}}
+        yield {"convert": {"report_hwpx_path": str(hwpx_path)}}
+
+
+def test_report_manager_uses_isolated_job_directory_and_records_events(tmp_path):
+    graph = FakeGraph()
+    manager = ReportManager(
+        graph_factory=lambda: graph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create(
+        {
+            "region": "부산광역시 수영구",
+            "use_llm": False,
+            "use_judge": False,
+            "make_hwpx": False,
+        }
+    )
+
+    manager.run(created["job_id"])
+    job = manager.get(created["job_id"])
+
+    assert job["status"] == "completed"
+    assert job["progress"] == 7
+    assert Path(graph.initial_state["figure_dir"]).parent == tmp_path / created["job_id"]
+    assert Path(graph.initial_state["report_dir"]).parent == tmp_path / created["job_id"]
+    assert [event["stage"] for event in manager.events(created["job_id"])] == [
+        "ingest", "analyze", "visualize", "verify", "compose", "convert", "completed"
+    ]
+    assert job["result"]["stats"]["데이터개요"]["총 격자 수"] == 443
+
+
+def test_report_manager_exposes_only_job_output_files(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": None, "make_hwpx": True})
+    manager.run(created["job_id"])
+
+    md_path = manager.file(created["job_id"], "md")
+    hwpx_path = manager.file(created["job_id"], "hwpx")
+
+    assert md_path.read_text(encoding="utf-8") == "# 검증 보고서"
+    assert hwpx_path.read_bytes() == b"hwpx"
+    assert manager.file(created["job_id"], "pdf") is None
+
+
+def test_report_manager_exposes_only_named_job_assets(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": None})
+    manager.run(created["job_id"])
+
+    asset = manager.asset(created["job_id"], "risk_map.png")
+
+    assert asset.read_bytes() == b"png"
+    assert manager.asset(created["job_id"], "../report.md") is None
+
+
+def test_report_manager_inserts_selected_query_materials_before_conversion(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({
+        "region": "부산광역시 수영구",
+        "make_hwpx": False,
+        "materials": [{
+            "question": "5등급 격자는 몇 개인가?",
+            "answer": "5등급 격자는 13개다.",
+            "region": "부산광역시 수영구",
+            "queries": ["SELECT COUNT(*) FROM grid WHERE grade = 5"],
+            "results": [{"columns": ["등급", "격자수"], "rows": [[5, 13]]}],
+        }],
+    })
+
+    manager.run(created["job_id"])
+
+    markdown = manager.file(created["job_id"], "md").read_text(encoding="utf-8")
+    assert "## 대화에서 선택한 추가 분석" in markdown
+    assert "5등급 격자는 13개다." in markdown
+    assert "SELECT COUNT(*) FROM grid WHERE grade = 5" in markdown
+    assert manager.get(created["job_id"])["result"]["material_count"] == 1
+
+
+def test_report_manager_copies_selected_spatial_image_into_report(tmp_path):
+    spatial_root = tmp_path / "spatial"
+    spatial_root.mkdir()
+    (spatial_root / "map-1.png").write_bytes(b"map-png")
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path / "jobs",
+        spatial_export_root=spatial_root,
+        auto_start=False,
+    )
+    created = manager.create({
+        "region": "부산광역시 수영구",
+        "make_hwpx": False,
+        "materials": [{
+            "question": "공간분석 지도",
+            "answer": "파랑 4등급 격자를 표시한 지도다.",
+            "region": "부산광역시 수영구",
+            "queries": [],
+            "results": [],
+            "spatial_image": {
+                "image_id": "map-1",
+                "filename": "부산광역시_수영구_파랑_4등급.png",
+                "caption": "부산광역시 수영구 파랑 4등급 공간분석",
+            },
+        }],
+    })
+
+    manager.run(created["job_id"])
+
+    markdown = manager.file(created["job_id"], "md").read_text(encoding="utf-8")
+    copied = manager.asset(created["job_id"], "selected_map_1.png")
+    assert copied is not None
+    assert copied.read_bytes() == b"map-png"
+    assert (
+        "![부산광역시 수영구 파랑 4등급 공간분석]"
+        "(../figures/selected_map_1.png)"
+    ) in markdown
+    assert manager.get(created["job_id"])["result"]["material_images"] == {
+        "부산광역시 수영구 파랑 4등급 공간분석": str(copied)
+    }
+
+
+def test_report_manager_rebuilds_hwpx_with_selected_spatial_images(tmp_path, monkeypatch):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path / "jobs",
+        auto_start=False,
+    )
+    report_dir = tmp_path / "reports"
+    report_dir.mkdir()
+    markdown = report_dir / "report.md"
+    hwpx = report_dir / "report.hwpx"
+    image = tmp_path / "selected_map_1.png"
+    markdown.write_text("![선택 지도](../figures/selected_map_1.png)", encoding="utf-8")
+    hwpx.write_bytes(b"existing-hwpx")
+    image.write_bytes(b"png")
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+
+        class Result:
+            returncode = 0
+            stderr = ""
+
+        return Result()
+
+    source = Path(__file__).resolve().parents[2] / "2026-에이전트" / "src"
+    if str(source) not in sys.path:
+        sys.path.insert(0, str(source))
+    from coastal_agent import hwpx_images
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        hwpx_images,
+        "embed_images",
+        lambda path, images: captured.update({"path": path, "images": images}) or [],
+    )
+    record = {
+        "result": {
+            "report_md_path": str(markdown),
+            "report_hwpx_path": str(hwpx),
+            "figures": {},
+            "material_images": {"선택 지도": str(image)},
+        },
+        "errors": [],
+    }
+
+    manager._rebuild_hwpx_with_material_images(record)
+
+    assert captured["command"][2:] == [str(markdown), str(hwpx), captured["command"][4]]
+    assert captured["path"] == hwpx
+    assert captured["images"] == {"선택 지도": image}
+
+
+def test_report_manager_saves_a_grounded_section_revision_as_a_new_version(tmp_path):
+    def rewrite(section, current, instruction, evidence):
+        assert section == "정책 제언"
+        assert "정책 제언" in current
+        assert "간결하게" in instruction
+        assert evidence["stats"]["데이터개요"]["총 격자 수"] == 443
+        return "수정된 정책 제언이다."
+
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+        revision_fn=rewrite,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    original = manager.file(created["job_id"], "md")
+    original.write_text(
+        "# 보고서\n\n## 6. 결론 및 제언\n\n### 6.2 정책 제언\n\n기존 정책 제언이다.\n",
+        encoding="utf-8",
+    )
+
+    revision = manager.revise(created["job_id"], "정책 제언", "간결하게 수정해줘")
+
+    latest = manager.file(created["job_id"], "md")
+    assert latest != original
+    assert original.read_text(encoding="utf-8").endswith("기존 정책 제언이다.\n")
+    assert "수정된 정책 제언이다." in latest.read_text(encoding="utf-8")
+    assert revision["revision"] == 1
+    assert manager.get(created["job_id"])["result"]["revision_count"] == 1
+
+
+def test_report_manager_saves_direct_markdown_edit_as_a_new_version(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    original = manager.file(created["job_id"], "md")
+    original.write_text("# 보고서\n\n기존 설명이다.\n", encoding="utf-8")
+
+    revision = manager.save_content(
+        created["job_id"],
+        "# 보고서\n\n웹에서 직접 다듬은 설명이다.\n",
+    )
+
+    latest = manager.file(created["job_id"], "md")
+    assert latest != original
+    assert latest.name.endswith("_v2.md")
+    assert original.read_text(encoding="utf-8") == "# 보고서\n\n기존 설명이다.\n"
+    assert latest.read_text(encoding="utf-8") == "# 보고서\n\n웹에서 직접 다듬은 설명이다.\n"
+    assert revision["mode"] == "direct_edit"
+    assert manager.get(created["job_id"])["result"]["revision_count"] == 1
+
+
+def test_report_manager_rejects_new_unsupported_number_in_direct_edit(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    current = manager.file(created["job_id"], "md").read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="근거 없는 수치: 999999"):
+        manager.save_content(created["job_id"], current + "\n근거 없는 값은 999999이다.\n")
+
+
+def test_report_manager_traces_a_sentence_to_stats_sql_rows_and_gpkg_fields(tmp_path):
+    class EvidenceEngine:
+        def run(self, sql, limit=200):
+            assert "COUNT(*)" in sql
+            assert limit == 20
+            return ["total_count"], [(443,)]
+
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+        query_engine_factory=EvidenceEngine,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    manager.jobs[created["job_id"]]["result"]["stats"]["주요요인원자료"] = {
+        "강풍": {"유효격자수": 443}
+    }
+    report = manager.file(created["job_id"], "md")
+    report.write_text(
+        "# 보고서\n\n평가 대상 격자는 총 443개이다. 기후변화 대응이 필요하다.\n",
+        encoding="utf-8",
+    )
+
+    entries = manager.provenance(created["job_id"])
+    grounded = next(item for item in entries if "443개" in item["sentence"])
+    general = next(item for item in entries if "기후변화" in item["sentence"])
+    detail = manager.provenance(created["job_id"], grounded["id"])
+
+    assert grounded["grounded"] is True
+    assert grounded["stats"] == [{"path": "데이터개요.총 격자 수", "value": 443}]
+    assert grounded["gpkg_fields"] == ["FTR_IDN", "SD_NM"]
+    assert general["grounded"] is False
+    assert detail["queries"][0]["columns"] == ["total_count"]
+    assert detail["queries"][0]["rows"] == [[443]]
+
+
+def test_report_manager_does_not_attach_statistics_or_sql_to_metadata_and_general_text(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    record = manager.jobs[created["job_id"]]
+    record["result"]["stats"]["요인별등급분포"] = {"고령인구": {"3등급": 14}}
+    record["result"]["analysis_trace"]["queries"].append({
+        "sql": "SELECT '고령인구' AS factor, 14 AS grade_count FROM grid",
+        "status": "ok",
+        "row_count": 1,
+    })
+    manager.file(created["job_id"], "md").write_text(
+        (
+            "# 보고서\n\n**작성일:** 2026-07-14\n\n1.\n\n"
+            "- 1.1 배경 및 목적\n\n평가 체계는 1~5등급이다.\n\n"
+            "고령인구 요인은 별도로 검토한다.\n"
+        ),
+        encoding="utf-8",
+    )
+
+    entries = manager.provenance(created["job_id"])
+
+    assert not any("작성일" in item["sentence"] for item in entries)
+    assert not any(item["sentence"] == "1." for item in entries)
+    assert not any(item["sentence"].startswith("- 1.1") for item in entries)
+    scale = next(item for item in entries if "1~5등급" in item["sentence"])
+    assert scale["grounded"] is False
+    general = next(item for item in entries if "고령인구 요인" in item["sentence"])
+    assert general["grounded"] is False
+    assert general["queries"] == []
+
+
+def test_report_manager_uses_the_section_heading_to_disambiguate_equal_values(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    manager.jobs[created["job_id"]]["result"]["stats"] = {
+        "위험성등급분포": {
+            "1": {"count": 3, "pct": 0.7},
+            "2": {"count": 9, "pct": 2.0},
+        },
+        "요인별등급분포": {"급경사지": {"3등급": 0.7}},
+    }
+    manager.file(created["job_id"], "md").write_text(
+        (
+            "# 보고서\n\n## 3. 위험성지수 등급 분포\n\n"
+            "1등급은 3개(0.7%)이다.\n\n2등급은 9개(2.0%)이다.\n"
+        ),
+        encoding="utf-8",
+    )
+
+    entries = manager.provenance(created["job_id"])
+
+    assert entries[0]["stats"] == [
+        {"path": "위험성등급분포.1.count", "value": 3},
+        {"path": "위험성등급분포.1.pct", "value": 0.7},
+    ]
+    assert entries[1]["stats"] == [
+        {"path": "위험성등급분포.2.count", "value": 9},
+        {"path": "위험성등급분포.2.pct", "value": 2.0},
+    ]
+
+
+def test_report_manager_traces_a_derived_high_risk_percentage(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    manager.jobs[created["job_id"]]["result"]["stats"] = {
+        "위험성등급분포": {
+            "4": {"pct": 9.7},
+            "5": {"pct": 2.9},
+        },
+    }
+    manager.file(created["job_id"], "md").write_text(
+        "# 보고서\n\n고위험(4~5등급) 비율은 12.6%이다.\n",
+        encoding="utf-8",
+    )
+
+    entry = manager.provenance(created["job_id"])[0]
+
+    assert entry["grounded"] is True
+    assert entry["stats"] == [{
+        "path": "위험성등급분포.4.pct + 위험성등급분포.5.pct",
+        "value": 12.6,
+    }]
+
+
+def test_report_manager_exposes_map_filters_for_a_grounded_sentence(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    manager.jobs[created["job_id"]]["result"]["stats"] = {
+        "시군구별순위": {"남천2동": {"고위험비율(%)": 21.4}},
+    }
+    manager.file(created["job_id"], "md").write_text(
+        "# 보고서\n\n남천2동의 5등급 고위험 비율은 21.4%이다.\n",
+        encoding="utf-8",
+    )
+
+    entry = manager.provenance(created["job_id"])[0]
+
+    assert entry["map_context"] == {
+        "region": "부산광역시 수영구",
+        "adm_names": ["남천2동"],
+        "grades": ["5"],
+    }

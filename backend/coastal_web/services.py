@@ -1,0 +1,1352 @@
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import uuid
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+WEB_ROOT = Path(__file__).resolve().parents[2]
+SPATIAL_EXPORT_ROOT = WEB_ROOT / "outputs" / "spatial_maps"
+SPATIAL_ANNOTATION_ROOT = WEB_ROOT / "outputs" / "annotations"
+DEFAULT_AGENT_ROOT = WEB_ROOT.parent / "2026-에이전트"
+STAGES = ["ingest", "analyze", "visualize", "narrate", "verify", "compose", "convert"]
+PUBLIC_KEYS = {
+    "region_label",
+    "stats",
+    "analysis_trace",
+    "figures",
+    "narratives",
+    "narrative_source",
+    "narrate_attempts",
+    "verify_passed",
+    "verify_trace",
+    "report_md_path",
+    "report_hwpx_path",
+    "errors",
+}
+
+SPATIAL_FACTOR_GROUPS = {
+    "위해성": ["강풍", "강우", "해일", "파랑", "해수면 상승"],
+    "노출성": [
+        "인구", "건물", "농경지", "시설재배", "산업단지·발전시설·공항",
+        "도로", "양식장", "어항·항만",
+    ],
+    "취약성(민감도)": [
+        "고령인구", "위험시설물", "침수면적", "지하·반지하", "침식지역",
+        "급경사지", "문화재",
+    ],
+    "취약성(저감능력)": [
+        "대피소", "재난재해관리기금", "공무원수", "지역자율방재단", "시민안전보험",
+    ],
+}
+
+SPATIAL_GRADE_METRICS = [{
+    "id": "overall",
+    "label": "종합 위험",
+    "group": "종합",
+    "grade_column": "위험성지수_등급",
+}]
+for _group, _factors in SPATIAL_FACTOR_GROUPS.items():
+    SPATIAL_GRADE_METRICS.extend({
+        "id": factor,
+        "label": factor,
+        "group": _group,
+        "grade_column": f"{factor}_등급",
+    } for factor in _factors)
+
+
+def agent_root() -> Path:
+    return Path(os.environ.get("COASTAL_AGENT_ROOT", DEFAULT_AGENT_ROOT)).resolve()
+
+
+def _load_agent_modules():
+    root = agent_root()
+    from dotenv import load_dotenv
+
+    load_dotenv(root / ".env")
+    source = root / "src"
+    if str(source) not in sys.path:
+        sys.path.insert(0, str(source))
+    from coastal_agent.db import QueryEngine
+    from coastal_agent.graph import build_graph
+    from coastal_agent.query_agent import ask
+
+    return QueryEngine, build_graph, ask
+
+
+class SpatialService:
+    PROPERTY_COLUMNS = [
+        "FTR_IDN",
+        "SD_NM",
+        "SGG_NM",
+        "ADM_NM",
+        "위해성지수_등급",
+        "노출성지수_등급",
+        "취약성지수(가중)_등급",
+        "취약성지수(저감)_등급",
+        "위험성지수_등급",
+    ]
+    RISK_GRADE = "위험성지수_등급"
+    GRADE_METRICS = SPATIAL_GRADE_METRICS
+
+    def __init__(
+        self,
+        gpkg_path: Path | str | None = None,
+        layer: str | None = None,
+        export_root: Path | str | None = None,
+        annotation_root: Path | str | None = None,
+    ):
+        if gpkg_path is None or layer is None:
+            source = agent_root() / "src"
+            if str(source) not in sys.path:
+                sys.path.insert(0, str(source))
+            from coastal_agent import config
+
+            gpkg_path = gpkg_path or config.GPKG_PATH
+            layer = layer or config.GPKG_LAYER
+        self.gpkg_path = Path(gpkg_path)
+        self.layer = layer
+        self.export_root = Path(export_root or SPATIAL_EXPORT_ROOT)
+        self.annotation_root = Path(annotation_root or SPATIAL_ANNOTATION_ROOT)
+
+    @staticmethod
+    def _quote(value: str) -> str:
+        return value.replace("'", "''")
+
+    def _metric(self, metric: str = "overall") -> dict:
+        selected = next((item for item in self.GRADE_METRICS if item["id"] == metric), None)
+        if selected is None:
+            raise ValueError(f"지원하지 않는 평가항목입니다: {metric}")
+        return selected
+
+    def _where(
+        self,
+        region: str,
+        grades: list[str] | None = None,
+        focus_names: list[str] | None = None,
+        metric: str = "overall",
+    ) -> str:
+        parts = region.split()
+        clauses = [f"SD_NM = '{self._quote(parts[0])}'"]
+        if len(parts) > 1:
+            district = " ".join(parts[1:])
+            clauses.append(f"SGG_NM = '{self._quote(district)}'")
+        if grades:
+            safe_grades = [grade for grade in grades if grade in {"1", "2", "3", "4", "5"}]
+            if safe_grades:
+                values = ", ".join(f"'{grade}'" for grade in safe_grades)
+                grade_column = self._metric(metric)["grade_column"]
+                clauses.append(f'"{grade_column}" IN ({values})')
+        if focus_names:
+            names = [str(name).strip() for name in focus_names if str(name).strip()]
+            if names:
+                values = ", ".join(f"'{self._quote(name)}'" for name in names)
+                clauses.append(f"ADM_NM IN ({values})")
+        return " AND ".join(clauses)
+
+    def _columns(self, metric: str = "overall") -> list[str]:
+        import pyogrio
+
+        fields = set(pyogrio.read_info(self.gpkg_path, layer=self.layer)["fields"])
+        grade_column = self._metric(metric)["grade_column"]
+        columns = [column for column in self.PROPERTY_COLUMNS if column in fields]
+        if grade_column in fields and grade_column not in columns:
+            columns.append(grade_column)
+        return columns
+
+    def metadata(self, region: str) -> dict:
+        import pyogrio
+
+        info = pyogrio.read_info(self.gpkg_path, layer=self.layer)
+        fields = set(info["fields"])
+        metrics = [metric for metric in self.GRADE_METRICS if metric["grade_column"] in fields]
+        frame = pyogrio.read_dataframe(
+            self.gpkg_path,
+            layer=self.layer,
+            columns=[metric["grade_column"] for metric in metrics],
+            where=self._where(region),
+            read_geometry=False,
+        )
+        metric_items = []
+        for metric in metrics:
+            counts = frame[metric["grade_column"]].dropna().astype(str).value_counts().sort_index()
+            metric_items.append({
+                **metric,
+                "grade_counts": {grade: int(count) for grade, count in counts.items()},
+            })
+        overall = next(item for item in metric_items if item["id"] == "overall")
+        return {
+            "id": "risk_grid",
+            "name": "연안재해 위험 격자",
+            "feature_count": int(len(frame)),
+            "geometry_type": info["geometry_type"],
+            "source_crs": info["crs"],
+            "grade_counts": overall["grade_counts"],
+            "metrics": metric_items,
+        }
+
+    def features(
+        self,
+        region: str,
+        grades: list[str] | None = None,
+        limit: int = 2000,
+        focus_names: list[str] | None = None,
+        metric: str = "overall",
+    ) -> dict:
+        import json
+
+        import pyogrio
+
+        safe_limit = max(1, min(int(limit), 5000))
+        selected_metric = self._metric(metric)
+        frame = pyogrio.read_dataframe(
+            self.gpkg_path,
+            layer=self.layer,
+            columns=self._columns(metric),
+            where=self._where(region, grades, focus_names, metric),
+            max_features=safe_limit + 1,
+        )
+        truncated = len(frame) > safe_limit
+        frame = frame.iloc[:safe_limit].to_crs(4326)
+        collection = json.loads(frame.to_json(drop_id=True, na="null"))
+        collection["metadata"] = {
+            "count": len(collection["features"]),
+            "truncated": truncated,
+            "source_crs": "EPSG:5179",
+            "display_crs": "EPSG:4326",
+            "metric": selected_metric,
+        }
+        return collection
+
+    def export_map(
+        self,
+        region: str,
+        metric: str = "overall",
+        grades: list[str] | None = None,
+        focus_names: list[str] | None = None,
+    ) -> dict:
+        import matplotlib
+        import pyogrio
+
+        matplotlib.use("Agg")
+        from matplotlib import pyplot as plt
+        from matplotlib.font_manager import FontProperties
+        from matplotlib.patches import Patch
+
+        selected_metric = self._metric(metric)
+        grade_column = selected_metric["grade_column"]
+        base = pyogrio.read_dataframe(
+            self.gpkg_path,
+            layer=self.layer,
+            columns=[grade_column],
+            where=self._where(region),
+        )
+        selected = pyogrio.read_dataframe(
+            self.gpkg_path,
+            layer=self.layer,
+            columns=[grade_column],
+            where=self._where(region, grades, focus_names, metric),
+        )
+
+        self.export_root.mkdir(parents=True, exist_ok=True)
+        grade_label = "·".join(grades) + "등급" if grades else "전체 등급"
+        caption = f"{region} {selected_metric['label']} {grade_label} 공간분석"
+        slug = re.sub(r"[^\w가-힣-]+", "_", caption).strip("_")[:90]
+        image_id = f"{slug}_{uuid.uuid4().hex[:8]}"
+        image_path = self.export_root / f"{image_id}.png"
+
+        user_fonts = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Fonts"
+        font_path = next((path for path in (
+            Path("C:/Windows/Fonts/PretendardGOV-Regular.otf"),
+            user_fonts / "PretendardGOV-Regular.otf",
+            user_fonts / "Pretendard-Regular.otf",
+            Path("C:/Windows/Fonts/malgun.ttf"),
+        ) if path.is_file()), None)
+        font = FontProperties(fname=font_path) if font_path else FontProperties()
+        colors = {"1": "#22a06b", "2": "#86b94c", "3": "#f3c84b", "4": "#f48a42", "5": "#df4054"}
+        figure, axis = plt.subplots(figsize=(10, 7), dpi=180)
+        if not base.empty:
+            base.plot(ax=axis, color="#e8eef4", edgecolor="#c3d0dc", linewidth=0.15)
+        if not selected.empty:
+            selected_colors = (
+                selected[grade_column].fillna("").astype(str).map(colors).fillna("#9aa8b8")
+            )
+            selected.plot(ax=axis, color=selected_colors, edgecolor="#ffffff", linewidth=0.3)
+        axis.set_title(caption, fontproperties=font, fontsize=17, fontweight="bold", pad=18)
+        axis.text(
+            0,
+            -0.03,
+            f"표시 격자 {len(selected):,}개 · 실제 GPKG {grade_column} 기준",
+            transform=axis.transAxes,
+            fontproperties=font,
+            fontsize=9,
+            color="#5d7185",
+        )
+        axis.axis("off")
+        legend_grades = grades or ["1", "2", "3", "4", "5"]
+        handles = [Patch(facecolor=colors[grade], label=f"{grade}등급") for grade in legend_grades]
+        axis.legend(
+            handles=handles,
+            loc="lower right",
+            frameon=True,
+            prop=font,
+            title=selected_metric["label"],
+            title_fontproperties=font,
+        )
+        figure.tight_layout()
+        figure.savefig(image_path, facecolor="white", bbox_inches="tight")
+        plt.close(figure)
+        return {
+            "image_id": image_id,
+            "filename": f"{slug}.png",
+            "caption": caption,
+            "region": region,
+            "metric": selected_metric["label"],
+            "grades": list(grades or []),
+            "feature_count": int(len(selected)),
+        }
+
+    def export_asset(self, image_id: str) -> Path | None:
+        if not image_id or Path(image_id).name != image_id:
+            return None
+        path = (self.export_root / f"{image_id}.png").resolve()
+        root = self.export_root.resolve()
+        if root not in path.parents or not path.is_file():
+            return None
+        return path
+
+    def import_annotation(self, files: list[tuple[str, bytes]]) -> dict:
+        import pyogrio
+
+        if not files:
+            raise ValueError("업로드할 Shapefile을 선택해주세요.")
+        allowed = {".shp", ".shx", ".dbf", ".prj", ".cpg"}
+        layer_id = uuid.uuid4().hex[:12]
+        layer_dir = self.annotation_root / layer_id
+        layer_dir.mkdir(parents=True, exist_ok=True)
+
+        if len(files) == 1 and Path(files[0][0]).suffix.lower() == ".zip":
+            try:
+                with zipfile.ZipFile(io.BytesIO(files[0][1])) as archive:
+                    members = [
+                        item for item in archive.infolist()
+                        if not item.is_dir() and Path(item.filename).suffix.lower() in allowed
+                    ]
+                    if sum(item.file_size for item in members) > 50 * 1024 * 1024:
+                        raise ValueError(
+                            "압축 해제된 annotation 파일은 최대 50MB까지 업로드할 수 있습니다."
+                        )
+                    for item in members:
+                        name = Path(item.filename).name
+                        if not name or name in {".", ".."}:
+                            continue
+                        (layer_dir / name).write_bytes(archive.read(item))
+            except zipfile.BadZipFile as error:
+                raise ValueError("올바른 Shapefile ZIP이 아닙니다.") from error
+        else:
+            for raw_name, content in files:
+                name = Path(raw_name).name
+                if Path(name).suffix.lower() not in allowed:
+                    raise ValueError(f"지원하지 않는 Shapefile 구성 파일입니다: {name}")
+                (layer_dir / name).write_bytes(content)
+
+        shapefiles = [path for path in layer_dir.iterdir() if path.suffix.lower() == ".shp"]
+        if len(shapefiles) != 1:
+            raise ValueError("하나의 .shp와 같은 이름의 .shx·.dbf·.prj 파일이 필요합니다.")
+        shapefile = shapefiles[0]
+        info = pyogrio.read_info(shapefile)
+        if int(info["features"]) > 5000:
+            raise ValueError("annotation 레이어는 최대 5,000개 피처까지 업로드할 수 있습니다.")
+        frame = pyogrio.read_dataframe(shapefile)
+        if frame.crs is None:
+            raise ValueError("좌표계 확인을 위해 .prj 파일을 함께 업로드해주세요.")
+        frame = frame[frame.geometry.notna()].to_crs(4326)
+        columns = [column for column in frame.columns if column != frame.geometry.name]
+        if not columns:
+            raise ValueError("annotation으로 사용할 속성 컬럼이 없습니다.")
+        priorities = ["ADM_NM", "SGG_NM", "SD_NM", "지역명", "NAME", "name"]
+        suggested = next((column for column in priorities if column in columns), columns[0])
+        geojson = json.loads(frame.to_json(drop_id=True, na="null"))
+        (layer_dir / "layer.geojson").write_text(
+            json.dumps(geojson, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        geometry_types = sorted(set(frame.geom_type.dropna().astype(str)))
+        return {
+            "id": layer_id,
+            "name": shapefile.stem,
+            "feature_count": int(len(frame)),
+            "geometry_type": ", ".join(geometry_types),
+            "source_crs": str(info["crs"]),
+            "display_crs": "EPSG:4326",
+            "columns": columns,
+            "suggested_label_field": suggested,
+            "geojson": geojson,
+        }
+
+
+class QueryService:
+    RISK_GRADE = "위험성지수_등급"
+    def __init__(self, engine_factory=None, ask_fn=None):
+        if engine_factory is None or ask_fn is None:
+            default_engine, _, default_ask = _load_agent_modules()
+            engine_factory = engine_factory or default_engine
+            ask_fn = ask_fn or default_ask
+        self.engine_factory = engine_factory
+        self.ask_fn = ask_fn
+
+    def regions(self) -> list[dict]:
+        engine = self.engine_factory()
+        _, rows = engine.run(
+            """
+            SELECT DISTINCT SD_NM, SGG_NM
+            FROM grid
+            WHERE SD_NM IS NOT NULL AND SGG_NM IS NOT NULL
+            ORDER BY SD_NM, SGG_NM
+            """
+        )
+        grouped: dict[str, list[str]] = {}
+        for sido, district in rows:
+            grouped.setdefault(sido, []).append(district)
+        return [
+            {"name": sido, "districts": districts}
+            for sido, districts in grouped.items()
+        ]
+
+    @staticmethod
+    def _quote(value: str) -> str:
+        return value.replace("'", "''")
+
+    @classmethod
+    def _region_where(cls, region: str) -> str:
+        parts = region.split()
+        clauses = [f"SD_NM = '{cls._quote(parts[0])}'"]
+        if len(parts) > 1:
+            clauses.append(f"SGG_NM = '{cls._quote(' '.join(parts[1:]))}'")
+        return " AND ".join(clauses)
+
+    def compare(self, regions: list[str]) -> dict:
+        scoped = " UNION ALL ".join(
+            (
+                f"SELECT '{self._quote(region)}' AS region_label, "
+                f'TRY_CAST("{self.RISK_GRADE}" AS INTEGER) AS grade '
+                f"FROM grid WHERE {self._region_where(region)}"
+            )
+            for region in regions
+        )
+        summary_sql = f"""
+            WITH scoped AS ({scoped})
+            SELECT region_label AS region,
+                   COUNT(*) AS grid_count,
+                   ROUND(AVG(grade), 2) AS avg_grade,
+                   SUM(CASE WHEN grade IN (4, 5) THEN 1 ELSE 0 END) AS high_risk_count,
+                   ROUND(SUM(CASE WHEN grade IN (4, 5) THEN 1 ELSE 0 END)
+                         * 100.0 / NULLIF(COUNT(*), 0), 1) AS high_risk_pct
+            FROM scoped
+            GROUP BY region_label
+            ORDER BY CASE region_label
+                {''.join(f" WHEN '{self._quote(region)}' THEN {index}" for index, region in enumerate(regions))}
+                ELSE {len(regions)} END
+        """.strip()
+        distribution_sql = f"""
+            WITH scoped AS ({scoped})
+            SELECT region_label AS region, grade,
+                   COUNT(*) AS count,
+                   ROUND(COUNT(*) * 100.0
+                         / SUM(COUNT(*)) OVER (PARTITION BY region_label), 1) AS pct
+            FROM scoped
+            WHERE grade BETWEEN 1 AND 5
+            GROUP BY region_label, grade
+            ORDER BY region_label, grade
+        """.strip()
+
+        engine = self.engine_factory()
+        summary_columns, summary_rows = engine.run(summary_sql)
+        distribution_columns, distribution_rows = engine.run(distribution_sql)
+        summary = [
+            {
+                "region": row[0],
+                "grid_count": int(row[1]),
+                "avg_grade": float(row[2]) if row[2] is not None else None,
+                "high_risk_count": int(row[3]),
+                "high_risk_pct": float(row[4]) if row[4] is not None else 0.0,
+            }
+            for row in summary_rows
+        ]
+        distribution = {region: [] for region in regions}
+        for region, grade, count, pct in distribution_rows:
+            distribution.setdefault(region, []).append({
+                "grade": str(grade),
+                "count": int(count),
+                "pct": float(pct),
+            })
+        leader = max(summary, key=lambda item: item["high_risk_pct"], default=None)
+        answer = (
+            f"{leader['region']}의 4·5등급 비율이 {leader['high_risk_pct']:.1f}%로 가장 높습니다."
+            if leader
+            else "비교할 데이터가 없습니다."
+        )
+        return {
+            "regions": regions,
+            "summary": summary,
+            "distribution": distribution,
+            "queries": [summary_sql, distribution_sql],
+            "results": [
+                {"columns": list(summary_columns), "rows": [list(row) for row in summary_rows]},
+                {"columns": list(distribution_columns), "rows": [list(row) for row in distribution_rows]},
+            ],
+            "answer": answer,
+            "grounded": bool(summary),
+        }
+
+    def ask(
+        self,
+        question: str,
+        region: str | None = None,
+        scope: str = "selected_region",
+        history: list[dict] | None = None,
+        analysis_context: dict | None = None,
+    ) -> dict:
+        engine = self.engine_factory()
+        prompt = question
+        if scope == "selected_region" and region:
+            prompt = (
+                f"선택 지역은 '{region}'입니다. 비교를 명시적으로 요청하지 않은 경우 "
+                f"모든 SQL을 이 지역으로 제한하세요.\n질문: {question}"
+            )
+        if analysis_context:
+            context_lines = ["구조화된 분석 상태(현재 질문에도 유지):"]
+            context_region = analysis_context.get("region")
+            if context_region:
+                context_lines.append(f"- 기준 지역: {context_region}")
+            grades = analysis_context.get("grades") or []
+            if grades:
+                context_lines.append(
+                    f"- 위험성지수 {', '.join(grades)}등급만 SQL 조건에 적용"
+                )
+            comparisons = analysis_context.get("comparison_regions") or []
+            if comparisons:
+                context_lines.append(f"- 비교 지역: {', '.join(comparisons)}")
+            prompt = "\n".join(context_lines) + "\n\n" + prompt
+        recent_history = (history or [])[-6:]
+        if recent_history:
+            lines = []
+            for item in recent_history:
+                role = "사용자" if item.get("role") == "user" else "어시스턴트"
+                content = str(item.get("content", "")).strip()[:1000]
+                if content:
+                    lines.append(f"{role}: {content}")
+            if lines:
+                prompt = (
+                    "최근 대화 맥락(지시어 해석에만 사용):\n"
+                    + "\n".join(lines)
+                    + "\n이전 답변의 수치를 재사용하지 말고, "
+                    "현재 질문은 새 SQL 조회로 검증하세요.\n\n"
+                    + prompt
+                )
+        prompt = (
+            "데이터 설명 원칙:\n"
+            "- 결과 원인을 설명할 때 *_표준화 값을 주 설명으로 쓰지 말고, "
+            "같은 요인의 *_원자료 값을 주 설명으로 조회하세요. 표준화 값은 보조 근거로만 쓰세요.\n"
+            "- 원자료 값은 평균·중앙값·최댓값 등 집계 방식을 밝히고, 반드시 비교 기준값도 "
+            "같은 SQL 또는 추가 SQL로 조회해 함께 제시하세요. 기준은 선택 지역 전체 또는 "
+            "비교 집단의 평균·중앙값을 우선 사용하세요.\n"
+            "- 등급 경계를 설명하려면 등급별 원자료 MIN/MAX를 조회하고 'DB 관측 경계'라고 "
+            "표시하세요. 제공 자료에 없는 공식 임계값이나 법정 기준을 추정하지 마세요.\n"
+            "- 원본 Excel과 DB에는 요인별 단위 메타데이터가 미제공되어 있습니다. "
+            "단위가 확인되지 않은 원자료는 '단위 미기재'라고 표시하고 임의로 추정하지 마세요. "
+            "격자 수는 개, 비율은 %, 표준화 값은 무단위, 등급은 1~5등급으로 표기하세요.\n\n"
+            + prompt
+        )
+        response = self.ask_fn(prompt, engine=engine)
+        result_tables = []
+        for sql in response.get("queries", []):
+            columns, rows = engine.run(sql)
+            result_tables.append(
+                {"columns": list(columns), "rows": [list(row) for row in rows]}
+            )
+        return {
+            "question": question,
+            "region": region,
+            "answer": response.get("answer", ""),
+            "queries": response.get("queries", []),
+            "results": result_tables,
+            "grounded": bool(response.get("grounded")),
+        }
+
+
+class ReportManager:
+    def __init__(
+        self,
+        graph_factory=None,
+        output_root: Path | str | None = None,
+        auto_start: bool = True,
+        revision_fn=None,
+        query_engine_factory=None,
+        spatial_export_root: Path | str | None = None,
+    ):
+        if graph_factory is None:
+            _, graph_factory, _ = _load_agent_modules()
+        self.graph_factory = graph_factory
+        self.output_root = Path(output_root or WEB_ROOT / "outputs" / "jobs")
+        self.auto_start = auto_start
+        self.revision_fn = revision_fn or self._rewrite_section_with_llm
+        self.query_engine_factory = query_engine_factory
+        self.spatial_export_root = Path(spatial_export_root or SPATIAL_EXPORT_ROOT)
+        self.jobs: dict[str, dict] = {}
+        self.lock = threading.Lock()
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report-job")
+
+    def create(self, options: dict) -> dict:
+        job_id = uuid.uuid4().hex[:12]
+        job_dir = self.output_root / job_id
+        figure_dir = job_dir / "figures"
+        report_dir = job_dir / "reports"
+        for directory in (figure_dir, report_dir, job_dir / "drafts", job_dir / "traces"):
+            directory.mkdir(parents=True, exist_ok=True)
+        record = {
+            "job_id": job_id,
+            "status": "queued",
+            "stage": None,
+            "progress": 0,
+            "result": {},
+            "errors": [],
+            "events": [],
+            "options": dict(options),
+            "job_dir": str(job_dir),
+            "figure_dir": str(figure_dir),
+            "report_dir": str(report_dir),
+        }
+        with self.lock:
+            self.jobs[job_id] = record
+        if self.auto_start:
+            self.executor.submit(self.run, job_id)
+        return {"job_id": job_id, "status": "queued"}
+
+    def _event(self, record: dict, stage: str, data: dict | None = None):
+        record["events"].append(
+            {
+                "index": len(record["events"]),
+                "type": "stage_completed" if stage != "completed" else "job_completed",
+                "stage": stage,
+                "data": data or {},
+            }
+        )
+
+    def run(self, job_id: str):
+        record = self.jobs[job_id]
+        record["status"] = "running"
+        options = record["options"]
+        initial_state = {
+            **options,
+            "errors": [],
+            "job_dir": record["job_dir"],
+            "figure_dir": record["figure_dir"],
+            "report_dir": record["report_dir"],
+        }
+        original_config = None
+        try:
+            source = agent_root() / "src"
+            if str(source) not in sys.path:
+                sys.path.insert(0, str(source))
+            try:
+                from coastal_agent import config
+
+                original_config = (config.FIGURE_DIR, config.REPORT_DIR)
+                config.FIGURE_DIR = Path(record["figure_dir"])
+                config.REPORT_DIR = Path(record["report_dir"])
+            except ImportError:
+                config = None
+
+            graph = self.graph_factory()
+            for chunk in graph.stream(initial_state, stream_mode="updates"):
+                for stage, update in chunk.items():
+                    public_update = {
+                        key: value for key, value in update.items() if key in PUBLIC_KEYS
+                    }
+                    record["result"].update(public_update)
+                    if stage == "compose":
+                        self._append_materials(record)
+                    if stage == "convert":
+                        self._rebuild_hwpx_with_material_images(record)
+                    record["stage"] = stage
+                    record["progress"] = STAGES.index(stage) + 1 if stage in STAGES else 0
+                    record["errors"] = list(public_update.get("errors", record["errors"]))
+                    self._event(record, stage, public_update)
+            record["status"] = "completed"
+            record["progress"] = len(STAGES)
+            self._event(record, "completed", record["result"])
+        except Exception as error:
+            record["status"] = "failed"
+            record["errors"].append(str(error))
+            record["events"].append(
+                {
+                    "index": len(record["events"]),
+                    "type": "job_failed",
+                    "stage": record["stage"],
+                    "data": {"error": str(error)},
+                }
+            )
+        finally:
+            if original_config is not None:
+                config.FIGURE_DIR, config.REPORT_DIR = original_config
+
+    @staticmethod
+    def _markdown_cell(value) -> str:
+        return str(value if value is not None else "—").replace("|", "\\|")
+
+    def _append_materials(self, record: dict) -> None:
+        materials = record["options"].get("materials") or []
+        raw_path = record["result"].get("report_md_path")
+        if not materials or not raw_path:
+            return
+        path = Path(raw_path)
+        lines = ["", "## 대화에서 선택한 추가 분석", ""]
+        material_images = {}
+        for index, material in enumerate(materials, 1):
+            question = str(material.get("question", "")).strip()
+            answer = str(material.get("answer", "")).strip()
+            lines += [f"### 추가 분석 {index}. {question}", ""]
+            if material.get("region"):
+                lines += [f"**대상 지역:** {material['region']}", ""]
+            lines += [answer, ""]
+            spatial_image = material.get("spatial_image") or {}
+            image_id = str(spatial_image.get("image_id", ""))
+            source = self.spatial_export_root / f"{image_id}.png"
+            if image_id and Path(image_id).name == image_id and source.is_file():
+                target = Path(record["figure_dir"]) / f"selected_map_{index}.png"
+                shutil.copy2(source, target)
+                caption = str(spatial_image.get("caption") or question).strip()
+                lines += [f"![{caption}](../figures/{target.name})", ""]
+                material_images[caption] = str(target)
+            for table in material.get("results") or []:
+                columns = table.get("columns") or []
+                rows = table.get("rows") or []
+                if not columns:
+                    continue
+                lines.append("| " + " | ".join(map(self._markdown_cell, columns)) + " |")
+                lines.append("| " + " | ".join("---" for _ in columns) + " |")
+                for row in rows:
+                    lines.append("| " + " | ".join(map(self._markdown_cell, row)) + " |")
+                lines.append("")
+            for sql in material.get("queries") or []:
+                lines += ["```sql", str(sql).strip(), "```", ""]
+        with path.open("a", encoding="utf-8") as report:
+            report.write("\n".join(lines).rstrip() + "\n")
+        record["result"]["material_count"] = len(materials)
+        if material_images:
+            record["result"]["material_images"] = material_images
+
+    def _rebuild_hwpx_with_material_images(self, record: dict) -> None:
+        material_images = record["result"].get("material_images") or {}
+        raw_markdown = record["result"].get("report_md_path")
+        raw_hwpx = record["result"].get("report_hwpx_path")
+        if not material_images or not raw_markdown or not raw_hwpx:
+            return
+
+        from coastal_agent import config
+        from coastal_agent.hwpx_images import embed_images
+        from coastal_agent.nodes.convert import _report_style
+
+        markdown = Path(raw_markdown)
+        hwpx = Path(raw_hwpx)
+        command = [
+            "node",
+            str(config.PROJECT_ROOT / "scripts" / "md2hwpx.mjs"),
+            str(markdown),
+            str(hwpx),
+            json.dumps(_report_style(), ensure_ascii=False),
+        ]
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            encoding="utf-8",
+            cwd=config.PROJECT_ROOT,
+        )
+        if result.returncode != 0 or not hwpx.is_file():
+            record["errors"].append(
+                f"convert: 선택 지도 포함 HWPX 변환 실패 — {result.stderr.strip()[:500]}"
+            )
+            return
+
+        figure_labels = {
+            "grade_dist": "위험성지수 등급별 격자 분포",
+            "risk_map": "연안재해 위험성지수 등급 분포도",
+            "grade_stack": "지역별 위험성 등급 구성",
+            "region_ranking": "지역별 고위험 격자 비율 상위",
+            "factor_lift": "고위험 지역 요인 집중도",
+        }
+        figures = record["result"].get("figures") or {}
+        images = {
+            label: Path(figures[key])
+            for key, label in figure_labels.items()
+            if key in figures
+        }
+        images.update({caption: Path(path) for caption, path in material_images.items()})
+        notes = embed_images(hwpx, images)
+        record["errors"] += [f"convert: {note}" for note in notes if "미발견" in note]
+
+    @staticmethod
+    def _section_key(value: str) -> str:
+        return re.sub(r"[^가-힣A-Za-z]", "", value).lower()
+
+    @staticmethod
+    def _section_title(value: str) -> str:
+        return re.sub(r"^\d+(?:\.\d+)*\s*", "", value).strip()
+
+    def _find_section(self, markdown: str, requested: str):
+        headings = list(re.finditer(r"(?m)^(#{2,3})\s+(.+?)\s*$", markdown))
+        requested_key = self._section_key(requested)
+        for index, heading in enumerate(headings):
+            heading_key = self._section_key(heading.group(2))
+            if requested_key and requested_key not in heading_key:
+                continue
+            end = headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
+            return heading, end
+        raise ValueError(f"보고서에서 '{requested}' 섹션을 찾을 수 없습니다.")
+
+    @staticmethod
+    def _rewrite_section_with_llm(
+        section: str,
+        current: str,
+        instruction: str,
+        evidence: dict,
+    ) -> str:
+        from coastal_agent import config
+        from coastal_agent.llm import make_llm, provider
+
+        if provider() is None:
+            raise RuntimeError("보고서 부분 수정에는 LLM API 키가 필요합니다.")
+        prompt = (
+            f"수정 대상 섹션: {section}\n\n현재 섹션:\n{current}\n\n"
+            f"수정 요청:\n{instruction}\n\n근거 데이터(JSON):\n"
+            f"{json.dumps(evidence, ensure_ascii=False, default=str)}\n\n"
+            "현재 섹션의 Markdown 본문만 출력하세요. 제목은 출력하지 마세요. "
+            "근거 데이터에 없는 수치나 지역명은 만들지 마세요."
+        )
+        response = make_llm(config.LLM_MAX_TOKENS).invoke(
+            [
+                (
+                    "system",
+                    "당신은 검증된 통계 보고서의 한 섹션만 수정하는 편집자입니다.",
+                ),
+                ("user", prompt),
+            ]
+        )
+        content = response.content
+        text = content if isinstance(content, str) else content[0]["text"]
+        text = text.strip()
+        if text.startswith("```"):
+            text = text.split("```", 2)[1]
+            text = text[8:] if text.startswith("markdown") else text
+        return text.strip()
+
+    def revise(self, job_id: str, section: str, instruction: str) -> dict:
+        record = self.jobs.get(job_id)
+        if record is None:
+            raise KeyError(job_id)
+        if record["status"] != "completed":
+            raise RuntimeError("완료된 보고서만 수정할 수 있습니다.")
+        source = self.file(job_id, "md")
+        if source is None:
+            raise RuntimeError("수정할 Markdown 보고서가 없습니다.")
+
+        markdown = source.read_text(encoding="utf-8")
+        heading, end = self._find_section(markdown, section)
+        current = markdown[heading.start():end].strip()
+        title = self._section_title(heading.group(2))
+        evidence_stats = dict(record["result"].get("stats") or {})
+        materials = record["options"].get("materials") or []
+        evidence = {"stats": evidence_stats, "materials": materials}
+        rewritten = self.revision_fn(title, current, instruction, evidence).strip()
+        if not rewritten:
+            raise ValueError("수정된 섹션이 비어 있습니다.")
+
+        from coastal_agent.nodes.verify import (
+            allowed_numbers,
+            check_numbers,
+            check_region_names,
+            known_names,
+        )
+
+        validation_stats = {**evidence_stats, "대화추가분석": materials}
+        bad_numbers = check_numbers(rewritten, allowed_numbers(validation_stats))
+        bad_regions = check_region_names(
+            rewritten,
+            known_names(validation_stats, record["options"].get("region") or "전국"),
+        )
+        if bad_numbers or bad_regions:
+            issues = [f"근거 없는 수치: {value}" for value in bad_numbers]
+            issues += [f"미확인 지역명: {value}" for value in bad_regions]
+            raise ValueError("부분 수정 검증 실패 — " + ", ".join(issues))
+
+        replacement = f"{heading.group(1)} {heading.group(2)}\n\n{rewritten}\n\n"
+        revised_markdown = markdown[:heading.start()] + replacement + markdown[end:]
+        revision_number = int(record["result"].get("revision_count", 0)) + 1
+        base_name = re.sub(r"_v\d+$", "", source.stem)
+        target = source.parent / f"{base_name}_v{revision_number + 1}.md"
+        target.write_text(revised_markdown.rstrip() + "\n", encoding="utf-8")
+
+        record["result"].setdefault("base_report_md_path", str(source))
+        record["result"]["report_md_path"] = str(target)
+        record["result"]["revision_count"] = revision_number
+        revision = {
+            "revision": revision_number,
+            "section": heading.group(2),
+            "instruction": instruction,
+            "report_md_path": str(target),
+        }
+        record["result"].setdefault("revisions", []).append(revision)
+        record["result"].pop("report_hwpx_path", None)
+
+        if record["options"].get("make_hwpx", True):
+            from coastal_agent.nodes.convert import convert
+
+            converted = convert({
+                "report_md_path": str(target),
+                "make_hwpx": True,
+                "figures": record["result"].get("figures", {}),
+                "errors": record["errors"],
+            })
+            record["result"]["report_hwpx_path"] = converted.get(
+                "report_hwpx_path",
+                "",
+            )
+            record["errors"] = converted.get("errors", record["errors"])
+        return revision
+
+    def save_content(self, job_id: str, markdown: str) -> dict:
+        record = self.jobs.get(job_id)
+        if record is None:
+            raise KeyError(job_id)
+        if record["status"] != "completed":
+            raise RuntimeError("완료된 보고서만 직접 편집할 수 있습니다.")
+        source = self.file(job_id, "md")
+        if source is None:
+            raise RuntimeError("편집할 Markdown 보고서가 없습니다.")
+
+        revised_markdown = markdown.rstrip() + "\n"
+        if not revised_markdown.strip():
+            raise ValueError("보고서 본문은 비워둘 수 없습니다.")
+        current_markdown = source.read_text(encoding="utf-8")
+        if revised_markdown == current_markdown:
+            raise ValueError("변경된 내용이 없습니다.")
+
+        from coastal_agent.nodes.verify import (
+            allowed_numbers,
+            check_numbers,
+            check_region_names,
+            known_names,
+        )
+
+        stats = {
+            **dict(record["result"].get("stats") or {}),
+            "대화추가분석": record["options"].get("materials") or [],
+        }
+        allowed = allowed_numbers(stats)
+        names = known_names(stats, record["options"].get("region") or "전국")
+        existing_bad_numbers = set(check_numbers(current_markdown, allowed))
+        existing_bad_regions = set(check_region_names(current_markdown, names))
+        bad_numbers = [
+            value for value in check_numbers(revised_markdown, allowed)
+            if value not in existing_bad_numbers
+        ]
+        bad_regions = [
+            value for value in check_region_names(revised_markdown, names)
+            if value not in existing_bad_regions
+        ]
+        if bad_numbers or bad_regions:
+            issues = [f"근거 없는 수치: {value}" for value in bad_numbers]
+            issues += [f"미확인 지역명: {value}" for value in bad_regions]
+            raise ValueError("직접 편집 검증 실패 — " + ", ".join(issues))
+
+        revision_number = int(record["result"].get("revision_count", 0)) + 1
+        base_name = re.sub(r"_v\d+$", "", source.stem)
+        target = source.parent / f"{base_name}_v{revision_number + 1}.md"
+        target.write_text(revised_markdown, encoding="utf-8")
+
+        record["result"].setdefault("base_report_md_path", str(source))
+        record["result"]["report_md_path"] = str(target)
+        record["result"]["revision_count"] = revision_number
+        revision = {
+            "revision": revision_number,
+            "mode": "direct_edit",
+            "section": "전체 보고서",
+            "report_md_path": str(target),
+        }
+        record["result"].setdefault("revisions", []).append(revision)
+        record["result"].pop("report_hwpx_path", None)
+
+        if record["options"].get("make_hwpx", True):
+            from coastal_agent.nodes.convert import convert
+
+            converted = convert({
+                "report_md_path": str(target),
+                "make_hwpx": True,
+                "figures": record["result"].get("figures", {}),
+                "errors": record["errors"],
+            })
+            record["result"]["report_hwpx_path"] = converted.get(
+                "report_hwpx_path",
+                "",
+            )
+            record["errors"] = converted.get("errors", record["errors"])
+        return revision
+
+    def get(self, job_id: str) -> dict | None:
+        record = self.jobs.get(job_id)
+        if record is None:
+            return None
+        return {
+            key: record[key]
+            for key in ("job_id", "status", "stage", "progress", "result", "errors")
+        }
+
+    @staticmethod
+    def _sentences(markdown: str) -> list[dict]:
+        sentences = []
+        in_code = False
+        current_section = ""
+        for raw_line in markdown.splitlines():
+            line = raw_line.strip()
+            if line.startswith("```"):
+                in_code = not in_code
+                continue
+            if not in_code and line.startswith("#"):
+                current_section = re.sub(r"^#+\s*", "", line).strip()
+                continue
+            plain = re.sub(r"[*_`>]", "", line).strip()
+            if (
+                in_code
+                or not line
+                or line.startswith(("#", "|", "![", "---"))
+                or re.match(r"^(작성일|기준일|생성일)\s*:", plain)
+                or re.fullmatch(r"\d+\.", plain)
+                or re.match(r"^-\s*\d+(?:\.\d+)+\s+", plain)
+                or plain.startswith(("<표 ", "<그림 "))
+            ):
+                continue
+            plain = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", plain)
+            sentences.extend(
+                {"sentence": part.strip(), "section": current_section}
+                for part in re.split(r"(?<=[.!?])\s+", plain)
+                if part.strip()
+            )
+        return sentences
+
+    @classmethod
+    def _flatten_stats(cls, value, path: str = "") -> list[dict]:
+        if isinstance(value, dict):
+            items = []
+            for key, child in value.items():
+                child_path = f"{path}.{key}" if path else str(key)
+                items.extend(cls._flatten_stats(child, child_path))
+            return items
+        if isinstance(value, list):
+            items = []
+            for index, child in enumerate(value, 1):
+                label = index
+                if isinstance(child, dict):
+                    label = next(
+                        (
+                            child[key]
+                            for key in ("지역", "지역명", "시군구", "요인", "항목")
+                            if key in child
+                        ),
+                        index,
+                    )
+                child_path = f"{path}.{label}" if path else str(label)
+                items.extend(cls._flatten_stats(child, child_path))
+            return items
+        scalar = value.item() if hasattr(value, "item") else value
+        return [{"path": path, "value": scalar}]
+
+    @staticmethod
+    def _number(value) -> float | None:
+        if isinstance(value, bool):
+            return None
+        try:
+            return float(str(value).replace(",", "").replace("%", ""))
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def _matching_stats(cls, sentence: str, stats: dict, section: str = "") -> list[dict]:
+        sentence_numbers = set()
+        number_pattern = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
+        for match in re.finditer(number_pattern, sentence):
+            trailing = sentence[match.end():]
+            if (
+                re.match(r"\s*등급", trailing)
+                or re.match(r"\s*[~～-]\s*\d+(?:\.\d+)?\s*등급", trailing)
+            ):
+                continue
+            sentence_numbers.add(float(match.group().replace(",", "")))
+        if (
+            re.search(r"\d+\s*등급.*부터.*\d+\s*등급.*까지", sentence)
+            or ("표준화" in sentence and re.search(r"\d+\s*[~～-]\s*\d+", sentence))
+        ):
+            sentence_numbers.clear()
+        if not sentence_numbers:
+            return []
+        matches = []
+        for item in cls._flatten_stats(stats):
+            number = cls._number(item["value"])
+            if number is not None and any(abs(number - target) < 1e-9 for target in sentence_numbers):
+                matches.append(item)
+
+        if "고위험" in sentence and "비율" in sentence:
+            distribution = stats.get("위험성등급분포", {})
+            grade_4 = distribution.get("4", distribution.get(4, {}))
+            grade_5 = distribution.get("5", distribution.get(5, {}))
+            pct_4 = cls._number(grade_4.get("pct")) if isinstance(grade_4, dict) else None
+            pct_5 = cls._number(grade_5.get("pct")) if isinstance(grade_5, dict) else None
+            if pct_4 is not None and pct_5 is not None:
+                high_risk_pct = round(pct_4 + pct_5, 1)
+                if any(abs(high_risk_pct - target) < 1e-9 for target in sentence_numbers):
+                    return [{
+                        "path": "위험성등급분포.4.pct + 위험성등급분포.5.pct",
+                        "value": high_risk_pct,
+                    }]
+        if len(matches) <= 1:
+            return matches
+
+        root_hints = {
+            "데이터개요": ("평가 대상", "총 격자", "데이터", "결측"),
+            "위험성등급분포": ("위험성", "위험 등급"),
+            "복합지수등급분포": ("복합지수", "복합 지수"),
+            "시군구별순위": ("시군구", "순위", "고위험"),
+            "지역별등급구성": ("지역별", "읍면동", "등급 구성"),
+            "하위지역단위": ("읍면동", "하위지역"),
+            "고위험지역프로파일": ("고위험지역", "고위험 지역"),
+            "요인기여도": ("기여도", "상승배율", "요인"),
+            "주요요인원자료": ("원자료", "실측치", "요인"),
+            "요인원자료전체": ("원자료", "실측치", "요인"),
+            "요인별등급분포": ("요인별", "요인 등급"),
+        }
+
+        def relevance(item: dict) -> int:
+            path = item["path"]
+            root = path.split(".", 1)[0]
+            context = f"{section} {sentence}"
+            score = sum(4 for hint in root_hints.get(root, ()) if hint in context)
+            score += sum(
+                1
+                for token in re.findall(r"[가-힣A-Za-z_]{2,}", path)
+                if token in context
+            )
+            return score
+
+        scored = [(relevance(item), item) for item in matches]
+        best = max(score for score, _ in scored)
+        if best == 0:
+            return []
+        return [item for score, item in scored if score == best][:8]
+
+    @staticmethod
+    def _query_score(path: str, sentence: str, sql: str) -> int:
+        root = path.split(".", 1)[0]
+        checks = {
+            "데이터개요": ("total_count", "missing_risk_grade"),
+            "위험성등급분포": ("grade_count", "위험성지수_등급"),
+            "복합지수등급분포": ("grade_count", "복합"),
+            "시군구별순위": ("region_name", "high_pct", "grid_count"),
+            "지역별등급구성": ("partition by region_name", "grade_count"),
+            "요인기여도": ("factor_values", "overall_avg", "lift"),
+            "주요요인원자료": ("mean_value", "median_value", "max_value"),
+            "요인원자료전체": ("mean_value", "median_value", "max_value"),
+            "요인별등급분포": ("factor_grades", "grade_1"),
+        }
+        lowered = sql.lower()
+        score = sum(2 for token in checks.get(root, ()) if token.lower() in lowered)
+        score += sum(
+            1
+            for token in re.findall(r"[가-힣A-Za-z_]{3,}", path + " " + sentence)
+            if token.lower() in lowered
+        )
+        return score
+
+    @classmethod
+    def _related_queries(
+        cls,
+        stats_matches: list[dict],
+        sentence: str,
+        trace: dict,
+    ) -> list[dict]:
+        if not stats_matches:
+            return []
+        candidates = []
+        path = " ".join(item["path"] for item in stats_matches)
+        for query in trace.get("queries", []) if isinstance(trace, dict) else []:
+            sql = str(query.get("sql", "")).strip()
+            if not sql:
+                continue
+            score = cls._query_score(path, sentence, sql)
+            if score:
+                candidates.append((score, query))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return [
+            {
+                "sql": item.get("sql", ""),
+                "status": item.get("status", "unknown"),
+                "row_count": item.get("row_count", 0),
+            }
+            for _, item in candidates[:1]
+        ]
+
+    @staticmethod
+    def _gpkg_fields(sentence: str, queries: list[dict]) -> list[str]:
+        sql = " ".join(str(query.get("sql", "")) for query in queries)
+        fields = []
+        if "격자" in sentence or "FTR_IDN" in sql:
+            fields.append("FTR_IDN")
+        semantic_fields = [
+            "SD_NM",
+            "SGG_NM",
+            "ADM_NM",
+            "위해성지수_등급",
+            "노출성지수_등급",
+            "취약성지수_가중_등급",
+            "취약성지수_등가중_등급",
+            "위험성지수_등급",
+        ]
+        for field in semantic_fields:
+            keyword = field.split("지수", 1)[0]
+            if field in sql or keyword in sentence:
+                fields.append(field)
+        return list(dict.fromkeys(fields))
+
+    @staticmethod
+    def _map_context(sentence: str, stats_matches: list[dict], region: str | None) -> dict:
+        names = []
+        for item in stats_matches:
+            names.extend(
+                segment
+                for segment in str(item.get("path", "")).split(".")
+                if re.fullmatch(r"[가-힣0-9·]+(?:동|읍|면)", segment)
+            )
+        names.extend(re.findall(r"(?<![가-힣0-9])([가-힣0-9·]+(?:동|읍|면))", sentence))
+
+        grades = []
+        for start, end in re.findall(r"([1-5])\s*[·~～-]\s*([1-5])\s*등급", sentence):
+            grades.extend([start, end])
+        grades.extend(re.findall(r"([1-5])\s*등급", sentence))
+        return {
+            "region": region,
+            "adm_names": list(dict.fromkeys(names)),
+            "grades": sorted(set(grades)),
+        }
+
+    def provenance(self, job_id: str, evidence_id: str | None = None):
+        record = self.jobs.get(job_id)
+        if record is None:
+            raise KeyError(job_id)
+        report = self.file(job_id, "md")
+        if report is None:
+            raise RuntimeError("근거를 추적할 Markdown 보고서가 없습니다.")
+
+        result = record.get("result", {})
+        stats = result.get("stats") or {}
+        trace = result.get("analysis_trace") or {}
+        materials = record.get("options", {}).get("materials") or []
+        entries = []
+        for index, sentence_record in enumerate(self._sentences(report.read_text(encoding="utf-8")), 1):
+            sentence = sentence_record["sentence"]
+            stats_matches = self._matching_stats(sentence, stats, sentence_record["section"])
+            queries = self._related_queries(stats_matches, sentence, trace)
+            material_index = None
+            for candidate_index, material in enumerate(materials):
+                answer = str(material.get("answer", "")).strip()
+                if answer and (sentence in answer or answer in sentence):
+                    material_index = candidate_index
+                    stats_matches = [{
+                        "path": f"대화추가분석.{candidate_index + 1}.답변",
+                        "value": answer,
+                    }]
+                    queries = [
+                        {"sql": sql, "status": "ok", "row_count": 0}
+                        for sql in material.get("queries") or []
+                    ]
+                    break
+            entries.append({
+                "id": f"s{index}",
+                "sentence": sentence,
+                "grounded": bool(stats_matches),
+                "stats": stats_matches,
+                "gpkg_fields": self._gpkg_fields(sentence, queries),
+                "queries": queries,
+                "map_context": self._map_context(
+                    sentence,
+                    stats_matches,
+                    record.get("options", {}).get("region"),
+                ),
+                "material_index": material_index,
+            })
+
+        if evidence_id is None:
+            return [
+                {key: value for key, value in entry.items() if key != "material_index"}
+                for entry in entries
+            ]
+        selected = next((entry for entry in entries if entry["id"] == evidence_id), None)
+        if selected is None:
+            raise KeyError(evidence_id)
+
+        detailed_queries = []
+        material_index = selected.pop("material_index")
+        material = materials[material_index] if material_index is not None else None
+        for index, query in enumerate(selected["queries"]):
+            detail = dict(query)
+            if material is not None and index < len(material.get("results") or []):
+                table = material["results"][index]
+                detail["columns"] = list(table.get("columns") or [])
+                detail["rows"] = [list(row) for row in table.get("rows") or []]
+            else:
+                try:
+                    engine_factory = self.query_engine_factory
+                    if engine_factory is None:
+                        engine_factory, _, _ = _load_agent_modules()
+                    columns, rows = engine_factory().run(query["sql"], limit=20)
+                    detail["columns"] = list(columns)
+                    detail["rows"] = [list(row) for row in rows]
+                except Exception as error:
+                    detail["error"] = str(error)
+            detailed_queries.append(detail)
+        selected["queries"] = detailed_queries
+        return selected
+
+    def events(self, job_id: str) -> list[dict]:
+        record = self.jobs.get(job_id)
+        return list(record["events"]) if record else []
+
+    def file(self, job_id: str, kind: str) -> Path | None:
+        record = self.jobs.get(job_id)
+        result_key = {"md": "report_md_path", "hwpx": "report_hwpx_path"}.get(kind)
+        if record is None or result_key is None:
+            return None
+        raw_path = record["result"].get(result_key)
+        if not raw_path:
+            return None
+        path = Path(raw_path).resolve()
+        job_dir = Path(record["job_dir"]).resolve()
+        if job_dir not in path.parents or not path.is_file():
+            return None
+        return path
+
+    def asset(self, job_id: str, name: str) -> Path | None:
+        record = self.jobs.get(job_id)
+        if record is None or Path(name).name != name:
+            return None
+        figure_dir = Path(record["figure_dir"]).resolve()
+        path = (figure_dir / name).resolve()
+        if figure_dir not in path.parents or not path.is_file():
+            return None
+        return path
