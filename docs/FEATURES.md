@@ -2,6 +2,19 @@
 
 이 문서는 화면에서 보이는 기능이 어떤 데이터 흐름으로 수행되는지 설명한다. 단순 UI 목록이 아니라 사용자 요청, 백엔드 처리, 근거와 결과물의 연결을 기준으로 정리했다.
 
+## 동작 자료 바로가기
+
+| 기능 | 실제 동작 GIF |
+|---|---|
+| 데이터 질의·SQL 근거 | [보기](assets/demos/01-data-query.gif) |
+| 지역 비교·지도 연결 | [보기](assets/demos/02-region-comparison.gif) |
+| 평가항목·등급 공간분석 | [보기](assets/demos/03-spatial-analysis.gif) |
+| 위성영상·SHP annotation | [보기](assets/demos/04-shapefile-annotation.gif) |
+| MCP 추천 시각화 | [보기](assets/demos/05-mcp-analysis.gif) |
+| 보고서 파이프라인 | [보기](assets/demos/06-report-pipeline.gif) |
+| 직접 편집·문장 근거 | [보기](assets/demos/07-report-evidence.gif) |
+| 대화 세션 저장·복원 | [보기](assets/demos/08-session-history.gif) |
+
 ## 1. 대화형 데이터 질의
 
 **사용 흐름**
