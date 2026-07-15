@@ -86,6 +86,26 @@ SHP 구성 파일을 업로드하면 EPSG:4326 GeoJSON으로 변환해 지도에
 
 > 캡처 재현 시간을 줄이기 위해 보고서 데모는 LLM 서술과 HWPX 옵션을 끄고 실행했다. DuckDB 분석, GPKG 공간조회, MCP 호출, 보고서 단계 실행과 근거 추적은 실제 백엔드를 사용했다.
 
+## 실제 생성 보고서
+
+아래는 에이전트가 생성한 부산광역시 수영구 연안재해 위험평가 HWPX 결과물을 PDF로 저장한 실제 24쪽 보고서다. [전체 PDF 보기](docs/assets/report-sample/coastal-hazard-report-sample.pdf)에서 모든 페이지를 확인할 수 있다.
+
+### 표지
+
+![부산광역시 수영구 연안재해 위험평가 보고서 표지](docs/assets/report-sample/report-cover.png)
+
+### 종합 위험지도
+
+위성영상 위에 격자별 연안재해 위험등급을 중첩하고, 1~5등급 범례와 분석 지역을 함께 표시한다.
+
+![부산광역시 수영구 연안재해 종합 위험지도](docs/assets/report-sample/report-risk-map.png)
+
+### 읍면동별 위험순위와 고위험 비율
+
+읍면동별 격자 수, 평균 등급, 4·5등급 비율과 순위를 표와 그래프로 함께 제시한다.
+
+![부산광역시 수영구 읍면동별 위험순위와 고위험 비율](docs/assets/report-sample/report-region-analysis.png)
+
 ## 시스템 구조
 
 ```mermaid
