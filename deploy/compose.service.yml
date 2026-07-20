@@ -52,7 +52,7 @@ services:
     image: nginx:1.27-alpine
     restart: unless-stopped
     ports:
-      - "${COASTAL_HTTP_PORT:-8080}:80"
+      - "${COASTAL_HTTP_BIND:-127.0.0.1}:${COASTAL_HTTP_PORT:-8080}:80"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - ./proxy-headers.conf:/etc/nginx/conf.d/proxy-headers.conf:ro

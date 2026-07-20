@@ -1,5 +1,22 @@
 import importlib
 import importlib.util
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_gateway_publish_address_is_configurable_and_private_by_default():
+    compose = (PROJECT_ROOT / "deploy" / "compose.service.yml").read_text(
+        encoding="utf-8"
+    )
+    example = (PROJECT_ROOT / ".env.service.example").read_text(encoding="utf-8")
+
+    assert (
+        '"${COASTAL_HTTP_BIND:-127.0.0.1}:${COASTAL_HTTP_PORT:-8080}:80"'
+        in compose
+    )
+    assert "COASTAL_HTTP_BIND=127.0.0.1" in example
 
 
 def test_settings_loads_multi_user_deployment_values(monkeypatch, tmp_path):
