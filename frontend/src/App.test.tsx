@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
+import { api } from "./api";
 
 const regions = [{ name: "부산광역시", districts: ["수영구", "해운대구"] }];
 
@@ -15,10 +16,105 @@ function errorResponse(body: unknown, status = 422) {
 
 afterEach(() => {
   cleanup();
+  api.clearAuthState();
   vi.unstubAllGlobals();
 });
 
 describe("coastal chat workspace", () => {
+  it("prompts for login after a 401 response and opens the workspace", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions" && fetchMock.mock.calls.filter(([value]) => value === "/api/regions").length === 1) {
+        return errorResponse({ detail: "로그인이 필요합니다." }, 401);
+      }
+      if (url === "/api/auth/login") return response({
+        user: { id: "admin-1", username: "coastal-admin", role: "admin" },
+        csrf_token: "csrf-token",
+      });
+      if (url === "/api/regions") return response(regions);
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "관리자 로그인" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("아이디"), { target: { value: "coastal-admin" } });
+    fireEvent.change(screen.getByLabelText("비밀번호"), { target: { value: "admin-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "로그인" }));
+
+    expect(await screen.findByRole("heading", { name: "연안재해 에이전트" })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/auth/login",
+      expect.objectContaining({ method: "POST", credentials: "same-origin" }),
+    );
+  });
+
+  it("lets an admin create and disable users from the account panel", async () => {
+    const users = [{
+      id: "user-1",
+      username: "analyst",
+      role: "user",
+      is_active: true,
+      created_at: "2026-07-20T01:00:00+00:00",
+    }];
+    let regionRequests = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") {
+        regionRequests += 1;
+        return regionRequests === 1
+          ? errorResponse({ detail: "로그인이 필요합니다." }, 401)
+          : response(regions);
+      }
+      if (url === "/api/auth/login") return response({
+        user: { id: "admin-1", username: "coastal-admin", role: "admin" },
+        csrf_token: "csrf-token",
+      });
+      if (url === "/api/admin/users" && !init?.method) return response(users);
+      if (url === "/api/admin/audit-logs" && !init?.method) return response([{
+        id: "audit-1",
+        user_id: "admin-1",
+        action: "auth.login.succeeded",
+        resource_type: "user",
+        resource_id: "admin-1",
+        details: {},
+        ip_address: "127.0.0.1",
+        created_at: "2026-07-20T01:05:00+00:00",
+      }]);
+      if (url === "/api/admin/users" && init?.method === "POST") return response({
+        id: "user-2", username: "reviewer", role: "user",
+      });
+      if (url === "/api/admin/users/user-1" && init?.method === "PATCH") return response({
+        ...users[0], is_active: false,
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "관리자 로그인" });
+    fireEvent.change(screen.getByLabelText("아이디"), { target: { value: "coastal-admin" } });
+    fireEvent.change(screen.getByLabelText("비밀번호"), { target: { value: "admin-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "로그인" }));
+    await screen.findByRole("heading", { name: "연안재해 에이전트" });
+
+    expect(screen.getByRole("button", { name: "공간분석 표시" })).toHaveClass("header-control");
+    expect(screen.getByRole("button", { name: "계정 메뉴 열기" })).toHaveClass("header-control");
+    expect(document.querySelector(".region-picker")).toHaveClass("header-control");
+
+    fireEvent.click(screen.getByRole("button", { name: "계정 메뉴 열기" }));
+    fireEvent.click(screen.getByRole("button", { name: "사용자 관리" }));
+    expect(await screen.findByRole("dialog", { name: "사용자 관리" })).toBeInTheDocument();
+    expect(screen.getByText("analyst")).toBeInTheDocument();
+    expect(await screen.findByText("로그인 성공")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("새 사용자 아이디"), { target: { value: "reviewer" } });
+    fireEvent.change(screen.getByLabelText("임시 비밀번호"), { target: { value: "reviewer-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "계정 추가" }));
+    await screen.findByText("reviewer");
+
+    fireEvent.click(screen.getByRole("button", { name: "analyst 계정 비활성화" }));
+    await screen.findByText("비활성", { selector: ".admin-user-status" });
+  });
+
   it("opens and closes the primary navigation from the compact header", async () => {
     vi.stubGlobal("fetch", vi.fn(() => response(regions)));
     render(<App />);
@@ -159,7 +255,7 @@ describe("coastal chat workspace", () => {
     expect(screen.queryByText("실제 데이터에 연결됨")).not.toBeInTheDocument();
     expect(document.querySelector(".assistant-orb")).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "/보고서 작성" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "/보고서작성" })).toBeInTheDocument();
     expect((await screen.findAllByText("부산광역시 수영구")).length).toBeGreaterThan(0);
   });
 
@@ -266,6 +362,100 @@ describe("coastal chat workspace", () => {
           make_hwpx: true,
         }),
       }),
+    ));
+    expect(await screen.findByText("작성 중")).toBeInTheDocument();
+  });
+
+  it("cancels a running queued report from the chat card", async () => {
+    let reportStatus = "running";
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-cancel", status: "queued" });
+      }
+      if (url === "/api/reports/job-cancel/cancel" && init?.method === "POST") {
+        reportStatus = "cancelled";
+        return response({ job_id: "job-cancel", status: "cancel_requested" });
+      }
+      if (url === "/api/reports/job-cancel") return response({
+        job_id: "job-cancel",
+        status: reportStatus,
+        stage: "analyze",
+        progress: 2,
+        result: {},
+        errors: [],
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "보고서 작업 취소" }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/reports/job-cancel/cancel",
+      expect.objectContaining({ method: "POST" }),
+    ));
+    expect(await screen.findByText("취소됨")).toBeInTheDocument();
+  });
+
+  it("retries a failed queued report from the same chat card", async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-failed", status: "queued" });
+      }
+      if (url === "/api/reports/job-failed") return response({
+        job_id: "job-failed",
+        status: "failed",
+        stage: "narrate",
+        progress: 4,
+        result: {},
+        errors: ["LLM timeout"],
+      });
+      if (url === "/api/reports/job-failed/retry" && init?.method === "POST") {
+        return response({ job_id: "job-retry", status: "queued" });
+      }
+      if (url === "/api/reports/job-retry") return response({
+        job_id: "job-retry",
+        status: "queued",
+        stage: null,
+        progress: 0,
+        result: {},
+        errors: [],
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "보고서 작업 재시도" }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/reports/job-failed/retry",
+      expect.objectContaining({ method: "POST" }),
     ));
     expect(await screen.findByText("작성 중")).toBeInTheDocument();
   });

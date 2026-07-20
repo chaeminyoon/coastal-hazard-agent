@@ -128,6 +128,28 @@ def test_spatial_service_exports_the_selected_factor_map_as_png(tmp_path):
     assert exported["caption"] == "부산광역시 수영구 파랑 4등급 공간분석"
 
 
+def test_spatial_export_is_namespaced_by_owner(tmp_path):
+    path = tmp_path / "risk.gpkg"
+    export_root = tmp_path / "exports"
+    frame = gpd.GeoDataFrame(
+        {
+            "SD_NM": ["부산광역시"],
+            "SGG_NM": ["수영구"],
+            "ADM_NM": ["광안동"],
+            "위험성지수_등급": ["5"],
+        },
+        geometry=[box(1120000, 1680000, 1120100, 1680100)],
+        crs="EPSG:5179",
+    )
+    frame.to_file(path, layer="risk", driver="GPKG")
+    service = SpatialService(gpkg_path=path, layer="risk", export_root=export_root)
+
+    exported = service.export_map("부산광역시 수영구", owner_id="user-first")
+
+    assert service.export_asset(exported["image_id"], owner_id="user-first") is not None
+    assert service.export_asset(exported["image_id"], owner_id="user-second") is None
+
+
 def test_spatial_service_imports_a_shapefile_bundle_as_wgs84_annotation(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
@@ -146,7 +168,7 @@ def test_spatial_service_imports_a_shapefile_bundle_as_wgs84_annotation(tmp_path
         annotation_root=annotation_root,
     )
 
-    imported = service.import_annotation(files)
+    imported = service.import_annotation(files, owner_id="user-first")
 
     assert imported["name"] == "district"
     assert imported["feature_count"] == 1
@@ -156,7 +178,7 @@ def test_spatial_service_imports_a_shapefile_bundle_as_wgs84_annotation(tmp_path
     x, y = imported["geojson"]["features"][0]["geometry"]["coordinates"][0][0]
     assert 120 < x < 140
     assert 30 < y < 40
-    assert any(annotation_root.rglob("district.shp"))
+    assert any((annotation_root / "user-first").rglob("district.shp"))
 
 
 def test_spatial_service_imports_a_zipped_shapefile_annotation(tmp_path):

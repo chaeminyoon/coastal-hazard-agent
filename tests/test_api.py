@@ -65,7 +65,7 @@ class FakeQueryService:
 
 
 class FakeReportManager:
-    def create(self, options):
+    def create(self, options, owner_id=None):
         assert options["region"] == "부산광역시 수영구"
         return {"job_id": "job-1", "status": "queued"}
 
@@ -225,7 +225,18 @@ class FakeHistoryService:
         return self.conversations.pop(conversation_id, None) is not None
 
 
-def _client(report_manager=None, spatial_service=None, mcp_service=None, history_service=None):
+def _client(
+    report_manager=None,
+    spatial_service=None,
+    mcp_service=None,
+    history_service=None,
+    settings=None,
+    auth_service=None,
+    report_dispatcher=None,
+):
+    options = {}
+    if settings is not None:
+        options["settings"] = settings
     return TestClient(
         create_app(
             query_service=FakeQueryService(),
@@ -233,8 +244,455 @@ def _client(report_manager=None, spatial_service=None, mcp_service=None, history
             spatial_service=spatial_service or FakeSpatialService(),
             mcp_service=mcp_service or FakeMcpAnalysisService(),
             history_service=history_service or FakeHistoryService(),
+            auth_service=auth_service,
+            report_dispatcher=report_dispatcher,
+            **options,
         )
     )
+
+
+class FakeSettings:
+    allowed_origins = ("https://coastal.example.com",)
+    environment = "development"
+
+    def __init__(self, checks):
+        self._checks = checks
+
+    def readiness_checks(self):
+        return self._checks
+
+
+def test_live_health_endpoint_reports_running_process():
+    response = _client(
+        settings=FakeSettings({"agent_root": True, "artifact_root": True})
+    ).get("/health/live")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_ready_health_endpoint_rejects_missing_dependency():
+    response = _client(
+        settings=FakeSettings({"agent_root": False, "artifact_root": True})
+    ).get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "not_ready",
+        "checks": {"agent_root": False, "artifact_root": True},
+    }
+
+
+def test_runtime_readiness_includes_database_and_redis(monkeypatch):
+    from coastal_web.api import _runtime_readiness
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def execute(self, _statement):
+            return None
+
+    class Engine:
+        def connect(self):
+            return Connection()
+
+    class RedisConnection:
+        def ping(self):
+            return True
+
+    from redis import Redis
+
+    monkeypatch.setattr(Redis, "from_url", lambda *_args, **_kwargs: RedisConnection())
+    settings = FakeSettings({"agent_root": True, "artifact_root": True})
+    settings.redis_url = "redis://redis:6379/0"
+
+    assert _runtime_readiness(settings, Engine()) == {
+        "agent_root": True,
+        "artifact_root": True,
+        "database": True,
+        "redis": True,
+    }
+
+
+def test_protected_api_requires_login_and_csrf_for_changes():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    auth.create_user("coastal-user", "correct-password")
+    client = _client(auth_service=auth)
+
+    assert client.get("/api/regions").status_code == 401
+    login = client.post(
+        "/api/auth/login",
+        json={"username": "coastal-user", "password": "correct-password"},
+    )
+    assert login.status_code == 200
+    csrf_token = login.json()["csrf_token"]
+    assert login.json()["user"]["username"] == "coastal-user"
+    assert client.get("/api/auth/me").status_code == 200
+    protected = client.get("/api/regions")
+    assert protected.status_code == 200
+    assert protected.headers["X-CSRF-Token"] == csrf_token
+    assert "coastal-user" in protected.headers["X-Auth-User"]
+
+    payload = {
+        "question": "고위험 지역을 알려줘",
+        "region": "부산광역시 수영구",
+    }
+    assert client.post("/api/queries", json=payload).status_code == 403
+    assert client.post(
+        "/api/queries",
+        json=payload,
+        headers={"X-CSRF-Token": csrf_token},
+    ).status_code == 200
+    assert client.post(
+        "/api/auth/logout",
+        headers={"X-CSRF-Token": csrf_token},
+    ).status_code == 200
+    assert client.get("/api/regions").status_code == 401
+
+
+def test_database_settings_enable_authentication_automatically(tmp_path):
+    from coastal_web.config import Settings
+    from coastal_web.database import create_database_engine, metadata
+
+    database_url = f"sqlite+pysqlite:///{(tmp_path / 'service.db').as_posix()}"
+    metadata.create_all(create_database_engine(database_url))
+    settings = Settings(
+        environment="development",
+        agent_root=tmp_path,
+        artifact_root=tmp_path,
+        database_url=database_url,
+        redis_url=None,
+        session_secret="test-secret",
+        allowed_origins=("http://localhost:5173",),
+    )
+
+    app = create_app(
+        query_service=FakeQueryService(),
+        report_manager=FakeReportManager(),
+        spatial_service=FakeSpatialService(),
+        mcp_service=FakeMcpAnalysisService(),
+        history_service=FakeHistoryService(),
+        settings=settings,
+    )
+
+    assert app.state.auth_service is not None
+
+
+def test_only_admin_can_create_and_disable_users():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    auth.create_user("admin-user", "admin-password", role="admin")
+    auth.create_user("regular-user", "regular-password", role="user")
+    admin_client = _client(auth_service=auth)
+    admin_login = admin_client.post(
+        "/api/auth/login",
+        json={"username": "admin-user", "password": "admin-password"},
+    )
+    admin_csrf = admin_login.json()["csrf_token"]
+
+    created = admin_client.post(
+        "/api/admin/users",
+        json={"username": "new-user", "password": "new-password", "role": "user"},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert created.status_code == 201
+    user_id = created.json()["id"]
+    assert any(
+        item["username"] == "new-user"
+        for item in admin_client.get("/api/admin/users").json()
+    )
+    disabled = admin_client.patch(
+        f"/api/admin/users/{user_id}",
+        json={"is_active": False},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert disabled.status_code == 200
+    assert disabled.json()["is_active"] is False
+
+    disabled_client = _client(auth_service=auth)
+    assert disabled_client.post(
+        "/api/auth/login",
+        json={"username": "new-user", "password": "new-password"},
+    ).status_code == 401
+
+    regular_client = _client(auth_service=auth)
+    regular_login = regular_client.post(
+        "/api/auth/login",
+        json={"username": "regular-user", "password": "regular-password"},
+    )
+    regular_csrf = regular_login.json()["csrf_token"]
+    assert regular_client.post(
+        "/api/admin/users",
+        json={"username": "forbidden", "password": "password", "role": "user"},
+        headers={"X-CSRF-Token": regular_csrf},
+    ).status_code == 403
+
+
+def test_admin_can_review_user_management_audit_log():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    auth.create_user("audit-admin", "audit-password", role="admin")
+    client = _client(auth_service=auth)
+    login = client.post(
+        "/api/auth/login",
+        json={"username": "audit-admin", "password": "audit-password"},
+    )
+    csrf = login.json()["csrf_token"]
+
+    created = client.post(
+        "/api/admin/users",
+        json={"username": "audited-user", "password": "audited-password", "role": "user"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    logs = client.get("/api/admin/audit-logs")
+
+    assert created.status_code == 201
+    assert logs.status_code == 200
+    assert any(
+        item["action"] == "admin.user.create"
+        and item["resource_id"] == created.json()["id"]
+        and item["details"] == {"username": "audited-user", "role": "user"}
+        for item in logs.json()
+    )
+
+
+def test_authenticated_conversation_api_is_scoped_to_logged_in_user():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+    from coastal_web.database_history import DatabaseHistoryService
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    auth.create_user("first-user", "first-password")
+    auth.create_user("second-user", "second-password")
+    history = DatabaseHistoryService(engine)
+
+    first_client = _client(auth_service=auth, history_service=history)
+    first_login = first_client.post(
+        "/api/auth/login",
+        json={"username": "first-user", "password": "first-password"},
+    )
+    first_csrf = first_login.json()["csrf_token"]
+    payload = {
+        "title": "첫 사용자 대화",
+        "region": "부산광역시 수영구",
+        "messages": [{"id": "m1", "role": "user", "kind": "text", "text": "질문"}],
+        "analysis_context": {"region": "부산광역시 수영구", "grades": [], "comparison_regions": []},
+        "materials": [],
+    }
+    assert first_client.put(
+        "/api/conversations/first-session",
+        json=payload,
+        headers={"X-CSRF-Token": first_csrf},
+    ).status_code == 200
+
+    second_client = _client(auth_service=auth, history_service=history)
+    second_login = second_client.post(
+        "/api/auth/login",
+        json={"username": "second-user", "password": "second-password"},
+    )
+
+    assert second_login.status_code == 200
+    assert second_client.get("/api/conversations").json() == []
+    assert second_client.get("/api/conversations/first-session").status_code == 404
+    assert first_client.get("/api/conversations").json()[0]["title"] == "첫 사용자 대화"
+
+
+def test_authenticated_report_status_and_history_are_scoped_to_owner():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+    from coastal_web.database_history import DatabaseHistoryService
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    auth.create_user("report-owner", "owner-password")
+    auth.create_user("other-user", "other-password")
+    history = DatabaseHistoryService(engine)
+
+    owner = _client(auth_service=auth, history_service=history)
+    owner_login = owner.post(
+        "/api/auth/login",
+        json={"username": "report-owner", "password": "owner-password"},
+    )
+    created = owner.post(
+        "/api/reports",
+        json={"region": "부산광역시 수영구"},
+        headers={"X-CSRF-Token": owner_login.json()["csrf_token"]},
+    )
+    assert created.status_code == 202
+
+    other = _client(auth_service=auth, history_service=history)
+    assert other.post(
+        "/api/auth/login",
+        json={"username": "other-user", "password": "other-password"},
+    ).status_code == 200
+
+    assert other.get("/api/reports/job-1").status_code == 404
+    assert other.get("/api/history").json() == []
+    assert owner.get("/api/history").json()[0]["job_id"] == "job-1"
+
+
+def test_report_dispatcher_handles_create_status_cancel_and_retry():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    created_user = auth.create_user("queue-user", "queue-password")
+
+    class FakeDispatcher:
+        def __init__(self):
+            self.submitted = []
+
+        def submit(self, user_id, payload):
+            self.submitted.append((user_id, payload))
+            return {"job_id": "queue-job", "status": "queued"}
+
+        def get(self, user_id, job_id):
+            if user_id != created_user["id"] or job_id != "queue-job":
+                return None
+            return {
+                "job_id": job_id,
+                "status": "running",
+                "stage": "analyze",
+                "progress": 2,
+                "result": {},
+                "errors": [],
+            }
+
+        def cancel(self, user_id, job_id):
+            return user_id == created_user["id"] and job_id == "queue-job"
+
+        def retry(self, user_id, job_id):
+            if user_id != created_user["id"] or job_id != "queue-job":
+                return None
+            return {"job_id": "retry-job", "status": "queued"}
+
+    dispatcher = FakeDispatcher()
+    client = _client(auth_service=auth, report_dispatcher=dispatcher)
+    login = client.post(
+        "/api/auth/login",
+        json={"username": "queue-user", "password": "queue-password"},
+    )
+    headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+
+    created = client.post(
+        "/api/reports",
+        json={"region": "부산광역시 수영구"},
+        headers=headers,
+    )
+
+    assert created.status_code == 202
+    assert dispatcher.submitted[0][0] == created_user["id"]
+    assert client.get("/api/reports/queue-job").json()["stage"] == "analyze"
+    assert client.post("/api/reports/queue-job/cancel", headers=headers).status_code == 200
+    retried = client.post("/api/reports/queue-job/retry", headers=headers)
+    assert retried.json()["job_id"] == "retry-job"
+
+
+def test_queued_report_events_stream_persisted_terminal_status():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    user = auth.create_user("event-user", "event-password")
+
+    class CompletedDispatcher:
+        def get(self, user_id, job_id):
+            if user_id != user["id"] or job_id != "done-job":
+                return None
+            return {
+                "job_id": job_id,
+                "status": "completed",
+                "stage": "convert",
+                "progress": 7,
+                "result": {},
+                "errors": [],
+            }
+
+    client = _client(auth_service=auth, report_dispatcher=CompletedDispatcher())
+    login = client.post(
+        "/api/auth/login",
+        json={"username": "event-user", "password": "event-password"},
+    )
+    assert login.status_code == 200
+
+    events = client.get("/api/reports/done-job/events")
+
+    assert events.status_code == 200
+    assert "event: job_completed" in events.text
+    assert '"status": "completed"' in events.text
+
+
+def test_queued_report_preview_restores_worker_result(tmp_path):
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+    from coastal_web.services import ReportManager
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    user = auth.create_user("preview-user", "preview-password")
+    report_dir = tmp_path / user["id"] / "job-1" / "reports"
+    report_dir.mkdir(parents=True)
+    report = report_dir / "report.md"
+    report.write_text("# 큐 보고서", encoding="utf-8")
+
+    class CompletedDispatcher:
+        def get(self, user_id, job_id):
+            if user_id != user["id"] or job_id != "job-1":
+                return None
+            return {
+                "job_id": job_id,
+                "user_id": user_id,
+                "status": "completed",
+                "stage": "convert",
+                "progress": 7,
+                "options": {"region": "부산광역시 수영구"},
+                "result": {"report_md_path": str(report)},
+                "errors": [],
+            }
+
+        def materials(self, job_id):
+            return []
+
+    manager = ReportManager(graph_factory=lambda: None, output_root=tmp_path, auto_start=False)
+    client = _client(
+        report_manager=manager,
+        auth_service=auth,
+        report_dispatcher=CompletedDispatcher(),
+    )
+    assert client.post(
+        "/api/auth/login",
+        json={"username": "preview-user", "password": "preview-password"},
+    ).status_code == 200
+
+    preview = client.get("/api/reports/job-1/preview")
+
+    assert preview.status_code == 200
+    assert preview.json()["markdown"] == "# 큐 보고서"
 
 
 @pytest.mark.skipif(API_SPEC is None, reason="API module not implemented yet")
@@ -547,6 +1005,23 @@ def test_report_endpoint_creates_job_and_exposes_status():
     status = client.get("/api/reports/job-1")
     assert status.status_code == 200
     assert status.json()["stage"] == "analyze"
+
+
+def test_report_endpoint_accepts_selected_result_with_full_grid_columns():
+    columns = [f"column_{index}" for index in range(102)]
+    created = _client().post(
+        "/api/reports",
+        json={
+            "region": "부산광역시 수영구",
+            "materials": [{
+                "question": "위험지역 자료를 보고서에 추가해줘",
+                "answer": "선택한 격자 자료입니다.",
+                "results": [{"columns": columns, "rows": [[0] * len(columns)]}],
+            }],
+        },
+    )
+
+    assert created.status_code == 202
 
 
 @pytest.mark.skipif(API_SPEC is None, reason="API module not implemented yet")

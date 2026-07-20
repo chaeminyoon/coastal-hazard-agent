@@ -5,6 +5,7 @@ import {
   displayRegionName,
   displayRegionText,
   gradesFromPrompt,
+  isReportRequest,
   resolveRegionFromPrompt,
   resolveRegionsFromPrompt,
 } from "./conversation";
@@ -57,6 +58,12 @@ describe("gradesFromPrompt", () => {
 describe("conversationTitle", () => {
   it("summarizes the question intent instead of copying the request wording", () => {
     expect(conversationTitle("수영구 고위험 지역을 자세히 알려줘")).toBe("수영구 고위험 지역");
+  });
+});
+
+describe("isReportRequest", () => {
+  it("recognizes the compact report command", () => {
+    expect(isReportRequest("/보고서작성")).toBe(true);
   });
 });
 

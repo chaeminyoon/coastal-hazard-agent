@@ -230,6 +230,7 @@ class SpatialService:
         metric: str = "overall",
         grades: list[str] | None = None,
         focus_names: list[str] | None = None,
+        owner_id: str | None = None,
     ) -> dict:
         import matplotlib
         import pyogrio
@@ -254,12 +255,17 @@ class SpatialService:
             where=self._where(region, grades, focus_names, metric),
         )
 
-        self.export_root.mkdir(parents=True, exist_ok=True)
+        export_root = self.export_root
+        if owner_id:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", owner_id):
+                raise ValueError("올바르지 않은 사용자 ID입니다.")
+            export_root = export_root / owner_id
+        export_root.mkdir(parents=True, exist_ok=True)
         grade_label = "·".join(grades) + "등급" if grades else "전체 등급"
         caption = f"{region} {selected_metric['label']} {grade_label} 공간분석"
         slug = re.sub(r"[^\w가-힣-]+", "_", caption).strip("_")[:90]
         image_id = f"{slug}_{uuid.uuid4().hex[:8]}"
-        image_path = self.export_root / f"{image_id}.png"
+        image_path = export_root / f"{image_id}.png"
 
         user_fonts = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Fonts"
         font_path = next((path for path in (
@@ -312,23 +318,31 @@ class SpatialService:
             "feature_count": int(len(selected)),
         }
 
-    def export_asset(self, image_id: str) -> Path | None:
+    def export_asset(self, image_id: str, owner_id: str | None = None) -> Path | None:
         if not image_id or Path(image_id).name != image_id:
             return None
-        path = (self.export_root / f"{image_id}.png").resolve()
-        root = self.export_root.resolve()
+        root = self.export_root / owner_id if owner_id else self.export_root
+        path = (root / f"{image_id}.png").resolve()
+        root = root.resolve()
         if root not in path.parents or not path.is_file():
             return None
         return path
 
-    def import_annotation(self, files: list[tuple[str, bytes]]) -> dict:
+    def import_annotation(
+        self,
+        files: list[tuple[str, bytes]],
+        owner_id: str | None = None,
+    ) -> dict:
         import pyogrio
 
         if not files:
             raise ValueError("업로드할 Shapefile을 선택해주세요.")
         allowed = {".shp", ".shx", ".dbf", ".prj", ".cpg"}
         layer_id = uuid.uuid4().hex[:12]
-        layer_dir = self.annotation_root / layer_id
+        if owner_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", owner_id):
+            raise ValueError("올바르지 않은 사용자 ID입니다.")
+        annotation_root = self.annotation_root / owner_id if owner_id else self.annotation_root
+        layer_dir = annotation_root / layer_id
         layer_dir.mkdir(parents=True, exist_ok=True)
 
         if len(files) == 1 and Path(files[0][0]).suffix.lower() == ".zip":
@@ -559,9 +573,15 @@ class QueryService:
             "비교 집단의 평균·중앙값을 우선 사용하세요.\n"
             "- 등급 경계를 설명하려면 등급별 원자료 MIN/MAX를 조회하고 'DB 관측 경계'라고 "
             "표시하세요. 제공 자료에 없는 공식 임계값이나 법정 기준을 추정하지 마세요.\n"
-            "- 원본 Excel과 DB에는 요인별 단위 메타데이터가 미제공되어 있습니다. "
-            "단위가 확인되지 않은 원자료는 '단위 미기재'라고 표시하고 임의로 추정하지 마세요. "
-            "격자 수는 개, 비율은 %, 표준화 값은 무단위, 등급은 1~5등급으로 표기하세요.\n\n"
+            "- 확인된 원자료 단위: 강우는 mm/h, 강풍은 m/s, 파랑·해일은 m, "
+            "해수면 상승은 mm/yr, 인구·고령인구는 명, 건물·도로·양식장·농경지·"
+            "산업단지·발전시설·공항·어항·항만·시설재배·침수면적·지하·반지하·문화재는 m²입니다.\n"
+            "- 저감능력 단위: 대피소는 인구 1명당 수용인원(명), 재난재해관리기금은 "
+            "인구 1명당 관리기금액(원), 공무원수는 인구 1만 명당 공무원 수(명), "
+            "지역자율방재단은 인구 1만 명당 방재단 수(명), 시민안전보험은 원입니다.\n"
+            "- 위험시설물·급경사지·침식지역은 등급(범주형)입니다. 기준표에 없는 "
+            "원자료만 '단위 미기재'라고 표시하고 임의로 추정하지 마세요. 격자 수는 개, "
+            "비율은 %, 표준화 값은 무단위, 등급은 1~5등급으로 표기하세요.\n\n"
             + prompt
         )
         response = self.ask_fn(prompt, engine=engine)
@@ -590,6 +610,8 @@ class ReportManager:
         revision_fn=None,
         query_engine_factory=None,
         spatial_export_root: Path | str | None = None,
+        on_update=None,
+        should_cancel=None,
     ):
         if graph_factory is None:
             _, graph_factory, _ = _load_agent_modules()
@@ -599,13 +621,24 @@ class ReportManager:
         self.revision_fn = revision_fn or self._rewrite_section_with_llm
         self.query_engine_factory = query_engine_factory
         self.spatial_export_root = Path(spatial_export_root or SPATIAL_EXPORT_ROOT)
+        self.on_update = on_update
+        self.should_cancel = should_cancel
         self.jobs: dict[str, dict] = {}
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report-job")
 
-    def create(self, options: dict) -> dict:
-        job_id = uuid.uuid4().hex[:12]
-        job_dir = self.output_root / job_id
+    def create(
+        self,
+        options: dict,
+        owner_id: str | None = None,
+        job_id: str | None = None,
+    ) -> dict:
+        job_id = job_id or uuid.uuid4().hex[:12]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", job_id):
+            raise ValueError("올바르지 않은 작업 ID입니다.")
+        if owner_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", owner_id):
+            raise ValueError("올바르지 않은 사용자 ID입니다.")
+        job_dir = self.output_root / owner_id / job_id if owner_id else self.output_root / job_id
         figure_dir = job_dir / "figures"
         report_dir = job_dir / "reports"
         for directory in (figure_dir, report_dir, job_dir / "drafts", job_dir / "traces"):
@@ -619,15 +652,61 @@ class ReportManager:
             "errors": [],
             "events": [],
             "options": dict(options),
+            "owner_id": owner_id,
             "job_dir": str(job_dir),
             "figure_dir": str(figure_dir),
             "report_dir": str(report_dir),
         }
         with self.lock:
             self.jobs[job_id] = record
+        self._notify(record)
         if self.auto_start:
             self.executor.submit(self.run, job_id)
         return {"job_id": job_id, "status": "queued"}
+
+    def restore(self, saved: dict, *, materials: list[dict]) -> None:
+        job_id = saved["job_id"]
+        owner_id = saved["user_id"]
+        job_dir = self.output_root / owner_id / job_id
+        record = {
+            "job_id": job_id,
+            "status": saved["status"],
+            "stage": saved["stage"],
+            "progress": saved["progress"],
+            "result": dict(saved["result"]),
+            "errors": list(saved["errors"]),
+            "events": [],
+            "options": {**saved["options"], "materials": materials},
+            "owner_id": owner_id,
+            "job_dir": str(job_dir),
+            "figure_dir": str(job_dir / "figures"),
+            "report_dir": str(job_dir / "reports"),
+        }
+        with self.lock:
+            self.jobs[job_id] = record
+
+    def _notify(self, record: dict) -> None:
+        if self.on_update is None:
+            return
+        snapshot = self.get(record["job_id"])
+        snapshot["result"] = dict(snapshot["result"])
+        snapshot["errors"] = list(snapshot["errors"])
+        self.on_update(snapshot)
+
+    def _cancel_requested(self, record: dict) -> bool:
+        if self.should_cancel is None or not self.should_cancel(record["job_id"]):
+            return False
+        record["status"] = "cancelled"
+        record["events"].append(
+            {
+                "index": len(record["events"]),
+                "type": "job_cancelled",
+                "stage": record["stage"],
+                "data": {},
+            }
+        )
+        self._notify(record)
+        return True
 
     def _event(self, record: dict, stage: str, data: dict | None = None):
         record["events"].append(
@@ -642,6 +721,9 @@ class ReportManager:
     def run(self, job_id: str):
         record = self.jobs[job_id]
         record["status"] = "running"
+        self._notify(record)
+        if self._cancel_requested(record):
+            return
         options = record["options"]
         initial_state = {
             **options,
@@ -679,9 +761,13 @@ class ReportManager:
                     record["progress"] = STAGES.index(stage) + 1 if stage in STAGES else 0
                     record["errors"] = list(public_update.get("errors", record["errors"]))
                     self._event(record, stage, public_update)
+                    self._notify(record)
+                    if self._cancel_requested(record):
+                        return
             record["status"] = "completed"
             record["progress"] = len(STAGES)
             self._event(record, "completed", record["result"])
+            self._notify(record)
         except Exception as error:
             record["status"] = "failed"
             record["errors"].append(str(error))
@@ -693,6 +779,7 @@ class ReportManager:
                     "data": {"error": str(error)},
                 }
             )
+            self._notify(record)
         finally:
             if original_config is not None:
                 config.FIGURE_DIR, config.REPORT_DIR = original_config
@@ -718,7 +805,10 @@ class ReportManager:
             lines += [answer, ""]
             spatial_image = material.get("spatial_image") or {}
             image_id = str(spatial_image.get("image_id", ""))
-            source = self.spatial_export_root / f"{image_id}.png"
+            source_root = self.spatial_export_root
+            if record.get("owner_id"):
+                source_root = source_root / record["owner_id"]
+            source = source_root / f"{image_id}.png"
             if image_id and Path(image_id).name == image_id and source.is_file():
                 target = Path(record["figure_dir"]) / f"selected_map_{index}.png"
                 shutil.copy2(source, target)

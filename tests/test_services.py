@@ -60,7 +60,10 @@ def test_query_service_returns_regions_and_raw_query_results():
     assert "위험성지수 5등급" in captured["question"]
     assert "부산광역시 해운대구" in captured["question"]
     assert "원자료 값을 주 설명" in captured["question"]
-    assert "단위 메타데이터가 미제공" in captured["question"]
+    assert "강풍은 m/s" in captured["question"]
+    assert "해수면 상승은 mm/yr" in captured["question"]
+    assert "대피소는 인구 1명당 수용인원(명)" in captured["question"]
+    assert "위험시설물·급경사지·침식지역은 등급(범주형)" in captured["question"]
     assert "비교 기준값" in captured["question"]
     assert "표준화 값은 보조 근거" in captured["question"]
     assert response["question"] == "고위험 비율이 가장 높은 읍면동은?"
@@ -167,6 +170,79 @@ def test_report_manager_uses_isolated_job_directory_and_records_events(tmp_path)
         "ingest", "analyze", "visualize", "verify", "compose", "convert", "completed"
     ]
     assert job["result"]["stats"]["데이터개요"]["총 격자 수"] == 443
+
+
+def test_report_manager_namespaces_job_files_by_owner(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+
+    first = manager.create({"region": None}, owner_id="user-first")
+    second = manager.create({"region": None}, owner_id="user-second")
+
+    assert Path(manager.jobs[first["job_id"]]["job_dir"]).parent == tmp_path / "user-first"
+    assert Path(manager.jobs[second["job_id"]]["job_dir"]).parent == tmp_path / "user-second"
+
+
+def test_report_manager_uses_queue_job_id_and_publishes_progress(tmp_path):
+    updates = []
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+        on_update=lambda job: updates.append(job.copy()),
+    )
+
+    created = manager.create({"region": None}, owner_id="user-first", job_id="queued-job")
+    manager.run(created["job_id"])
+
+    assert created["job_id"] == "queued-job"
+    assert updates[0]["status"] == "queued"
+    assert any(update["stage"] == "analyze" for update in updates)
+    assert updates[-1]["status"] == "completed"
+
+
+def test_report_manager_stops_between_stages_when_cancel_is_requested(tmp_path):
+    checks = iter([False, True])
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+        should_cancel=lambda _job_id: next(checks, True),
+    )
+    created = manager.create({"region": None}, job_id="cancel-job")
+
+    manager.run(created["job_id"])
+
+    assert manager.get(created["job_id"])["status"] == "cancelled"
+    assert manager.events(created["job_id"])[-1]["type"] == "job_cancelled"
+
+
+def test_report_manager_restores_completed_worker_job_for_download(tmp_path):
+    report_dir = tmp_path / "user-first" / "job-1" / "reports"
+    report_dir.mkdir(parents=True)
+    report = report_dir / "report.md"
+    report.write_text("# 작업 보고서", encoding="utf-8")
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+
+    manager.restore({
+        "job_id": "job-1",
+        "user_id": "user-first",
+        "status": "completed",
+        "stage": "convert",
+        "progress": 7,
+        "options": {"region": "부산광역시 수영구"},
+        "result": {"report_md_path": str(report)},
+        "errors": [],
+    }, materials=[])
+
+    assert manager.file("job-1", "md").read_text(encoding="utf-8") == "# 작업 보고서"
 
 
 def test_report_manager_exposes_only_job_output_files(tmp_path):

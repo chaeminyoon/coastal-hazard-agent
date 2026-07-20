@@ -85,7 +85,7 @@
 
 ## 7. 보고서 자동 작성
 
-사용자가 `/보고서 작성` 또는 지역명이 포함된 보고서 요청을 입력하면 `POST /api/reports`가 비동기 작업을 시작한다.
+사용자가 `/보고서작성` 또는 지역명이 포함된 보고서 요청을 입력하면 `POST /api/reports`가 비동기 작업을 시작한다.
 
 ```text
 ingest → analyze → visualize → narrate → verify → compose → convert

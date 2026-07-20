@@ -4,6 +4,11 @@ vendor/Data-Analyze-MCP/
 frontend/node_modules/
 frontend/dist/
 outputs/
+backups/
+backups-smoke/
+.env
+.env.service
+!.env.service.example
 *.log
 __pycache__/
 .pytest_cache/

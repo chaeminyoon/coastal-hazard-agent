@@ -86,7 +86,8 @@ export function resolveRegionsFromPrompt(prompt: string, regions: Region[]): Res
 }
 
 export function isReportRequest(prompt: string) {
-  return prompt.startsWith("/보고서 작성")
+  return prompt.startsWith("/보고서작성")
+    || prompt.startsWith("/보고서 작성")
     || /(보고서.{0,12}(작성|만들|생성)|(작성|만들|생성).{0,12}보고서)/.test(prompt);
 }
 

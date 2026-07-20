@@ -1,6 +1,18 @@
 import type { FeatureCollection } from "geojson";
 
 export type Region = { name: string; districts: string[] };
+export type AuthUser = { id: string; username: string; role: "admin" | "user" };
+export type AdminUser = AuthUser & { is_active: boolean; created_at: string };
+export type AuditLog = {
+  id: string;
+  user_id: string | null;
+  action: string;
+  resource_type: string | null;
+  resource_id: string | null;
+  details: Record<string, unknown>;
+  ip_address: string | null;
+  created_at: string;
+};
 export type ChatHistoryItem = { role: "user" | "assistant"; content: string };
 export type AnalysisContext = {
   region: string | null;
@@ -124,7 +136,7 @@ export type ReportRevision = {
 
 export type ReportJob = {
   job_id: string;
-  status: "queued" | "running" | "completed" | "failed";
+  status: "queued" | "running" | "cancel_requested" | "cancelled" | "completed" | "failed";
   stage: string | null;
   progress: number;
   result: Record<string, any>;
@@ -187,12 +199,42 @@ export type SpatialFeatureCollection = FeatureCollection & {
   };
 };
 
+let csrfToken = "";
+let authenticatedUser: AuthUser | null = null;
+
+export class ApiError extends Error {
+  constructor(message: string, public status: number) {
+    super(message);
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const multipart = typeof FormData !== "undefined" && init?.body instanceof FormData;
+  const headers = new Headers(init?.headers);
+  let includeHeaders = init?.headers != null;
+  if (!multipart) {
+    headers.set("Content-Type", "application/json");
+    includeHeaders = true;
+  }
+  if (csrfToken && ["POST", "PUT", "PATCH", "DELETE"].includes(init?.method || "GET")) {
+    headers.set("X-CSRF-Token", csrfToken);
+    includeHeaders = true;
+  }
   const response = await fetch(url, {
-    headers: multipart ? init?.headers : { "Content-Type": "application/json", ...(init?.headers || {}) },
     ...init,
+    headers: includeHeaders ? headers : undefined,
+    credentials: "same-origin",
   });
+  const responseCsrf = response.headers?.get("X-CSRF-Token");
+  if (responseCsrf) csrfToken = responseCsrf;
+  const encodedUser = response.headers?.get("X-Auth-User");
+  if (encodedUser) {
+    try {
+      authenticatedUser = JSON.parse(decodeURIComponent(encodedUser)) as AuthUser;
+    } catch {
+      authenticatedUser = null;
+    }
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { detail?: unknown };
     const detail = body.detail;
@@ -212,12 +254,44 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
         : detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string"
           ? detail.message
           : `요청에 실패했습니다. (${response.status})`;
-    throw new Error(message);
+    if (response.status === 401 && typeof window !== "undefined") {
+      authenticatedUser = null;
+      window.dispatchEvent(new Event("coastal:unauthorized"));
+    }
+    throw new ApiError(message, response.status);
   }
   return response.json();
 }
 
 export const api = {
+  authState: () => authenticatedUser,
+  clearAuthState: () => {
+    csrfToken = "";
+    authenticatedUser = null;
+  },
+  login: async (username: string, password: string) => {
+    const result = await request<{ user: AuthUser; csrf_token: string }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    csrfToken = result.csrf_token;
+    authenticatedUser = result.user;
+    return result;
+  },
+  logout: async () => {
+    const result = await request<{ logged_out: boolean }>("/api/auth/logout", { method: "POST" });
+    csrfToken = "";
+    authenticatedUser = null;
+    return result;
+  },
+  adminUsers: () => request<AdminUser[]>("/api/admin/users"),
+  adminAuditLogs: () => request<AuditLog[]>("/api/admin/audit-logs"),
+  createUser: (payload: { username: string; password: string; role: "admin" | "user" }) =>
+    request<AuthUser>("/api/admin/users", { method: "POST", body: JSON.stringify(payload) }),
+  setUserActive: (id: string, is_active: boolean) => request<AdminUser>(`/api/admin/users/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ is_active }),
+  }),
   regions: () => request<Region[]>("/api/regions"),
   history: () => request<AnalysisHistoryEntry[]>("/api/history"),
   conversations: () => request<ConversationSummary[]>("/api/conversations"),
@@ -262,6 +336,14 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   report: (jobId: string) => request<ReportJob>(`/api/reports/${jobId}`),
+  cancelReport: (jobId: string) =>
+    request<{ job_id: string; status: string }>(`/api/reports/${jobId}/cancel`, {
+      method: "POST",
+    }),
+  retryReport: (jobId: string) =>
+    request<{ job_id: string; status: string }>(`/api/reports/${jobId}/retry`, {
+      method: "POST",
+    }),
   preview: (jobId: string) =>
     request<{ markdown: string }>(`/api/reports/${jobId}/preview`),
   reportContent: (jobId: string) =>

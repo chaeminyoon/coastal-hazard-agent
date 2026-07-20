@@ -24,7 +24,7 @@
 | 대화–지도 연동 | 특정 읍면동이나 위험등급을 질문 | 대화에서 추출한 지역·등급을 지도 필터와 포커스에 즉시 반영 |
 | 위성지도·annotation | 위성영상 선택 또는 Shapefile 업로드 | Esri World Imagery 전환, SHP 좌표계 변환, 속성 필드 기반 상시 라벨 표시 |
 | MCP 고급분석 | 데이터 카드에서 고급분석 실행 | 조회 결과만 CSV로 전달하고 추천 시각화 후보와 그래프를 인라인 제공 |
-| 보고서 자동 작성 | `/보고서 작성` 입력 | ingest → analyze → visualize → narrate → verify → compose → convert 파이프라인 실행 |
+| 보고서 자동 작성 | `/보고서작성` 입력 | ingest → analyze → visualize → narrate → verify → compose → convert 파이프라인 실행 |
 | 근거 추적 | 보고서 문장 선택 | 연결 통계, SQL, GPKG 필드와 지도 위치를 문장 단위로 표시 |
 | 보고서 편집 | 웹에서 Markdown 수정 또는 채팅으로 장 수정 | 수치·지역명을 다시 검증하고 원본을 보존한 새 버전으로 저장 |
 | 지도 이미지 활용 | 현재 공간분석 화면을 저장하거나 보고서에 추가 | 선택 항목·등급 기준의 PNG를 생성하고 보고서 자료로 연결 |
@@ -109,12 +109,20 @@ SHP 구성 파일을 업로드하면 EPSG:4326 GeoJSON으로 변환해 지도에
 
 ```mermaid
 flowchart LR
-    U[사용자 대화] --> UI[React 대화형 UI]
-    UI --> API[FastAPI]
+    U[사용자 대화] --> N[Nginx Gateway]
+    N --> A1[FastAPI 1]
+    N --> A2[FastAPI 2]
+    A1 --> UI[React 대화형 UI]
+    A2 --> UI
+    A1 --> API[API 서비스]
+    A2 --> API
     API --> Q[Query Service]
     API --> S[Spatial Service]
-    API --> R[Report Service]
+    API --> RQ[(Redis 보고서 큐)]
+    RQ --> W[RQ Worker]
+    W --> R[Report Service]
     API --> M[MCP Bridge]
+    API --> P[(PostgreSQL)]
     Q --> D[(DuckDB)]
     S --> G[(GeoPackage)]
     S --> A[Shapefile annotation]
@@ -164,10 +172,11 @@ DuckDB 조회 결과는 채팅 카드와 MCP 차트로, GPKG 결과는 인라인
 
 현재 버전에서 다음 검증을 통과했다.
 
-- Backend Pytest: **51 passed**
-- Frontend Vitest: **44 passed**
+- Backend Pytest: **92 passed, 1 skipped**
+- Frontend Vitest: **49 passed**
 - TypeScript `tsc --noEmit`: 통과
 - Vite production build: 통과
+- Docker Nginx 부하 스모크: **100/100 성공, p95 200.4ms**, API 2대에 50건씩 분산
 - Playwright 실제 브라우저 확인: 위성 타일 전환, SHP 업로드, annotation 라벨 표시, 콘솔 오류 0건
 
 ```powershell
@@ -200,6 +209,62 @@ $env:COASTAL_AGENT_ROOT = 'D:\2026-에이전트'
 ```
 
 브라우저에서 `http://127.0.0.1:8000`을 연다.
+
+### 다중 사용자 서비스 실행
+
+서비스 구성은 Nginx 1대, FastAPI 2대, RQ 보고서 워커, PostgreSQL, Redis로 이루어진다. 두 API와 워커는 동일한 DB와 `report-artifacts` 볼륨을 사용한다.
+
+```powershell
+cd 'D:\2026-에이전트(데모)'
+Copy-Item .env.service.example .env.service
+
+# .env.service의 DB·Redis 비밀번호, DB/Redis URL, 세션 비밀키를 함께 변경한 뒤 실행
+$env:COMPOSE_BAKE = 'false' # 한글 경로에서 Docker Bake 오류가 날 때만 사용
+docker compose --env-file .env.service -f deploy/compose.service.yml up -d --build
+
+# 최초 관리자 생성: 비밀번호는 화면에 표시되지 않는 프롬프트에서 입력
+docker compose --env-file .env.service -f deploy/compose.service.yml run --rm api-1 `
+  python -m coastal_web.admin_cli admin
+```
+
+기본 접속 주소는 `http://127.0.0.1:8080`이다. 운영 상태는 다음 명령으로 확인한다.
+
+```powershell
+docker compose --env-file .env.service -f deploy/compose.service.yml ps
+Invoke-RestMethod http://127.0.0.1:8080/health/ready
+```
+
+`/health/ready`는 원본 분석 폴더, 공유 산출물 폴더, PostgreSQL `SELECT 1`, Redis `PING`을 모두 확인한다. 외부 공개 시에는 앞단 TLS 프록시나 기관 로드밸런서에서 HTTPS를 종료하고 `COASTAL_ENV=production`, `COASTAL_ALLOWED_ORIGINS=https://서비스도메인`으로 설정해야 한다. PostgreSQL과 Redis는 Compose 내부 네트워크에만 연결되며 외부 포트를 열지 않는다.
+
+### 로컬 API와 보고서 워커 분리 실행
+
+Docker 없이 기존 가상환경을 쓸 때도 API와 보고서 워커를 별도 터미널에서 실행할 수 있다.
+
+```powershell
+# 터미널 1: API
+$env:PYTHONPATH = 'backend'
+.\.venv\Scripts\python.exe -m uvicorn coastal_web.main:app --host 127.0.0.1 --port 8000
+
+# 터미널 2: Windows RQ 워커
+.\.venv\Scripts\rq.exe worker --url $env:COASTAL_REDIS_URL `
+  --path backend --worker-class rq.worker.SimpleWorker reports
+```
+
+### 백업과 복구
+
+백업은 PostgreSQL custom dump, 보고서 산출물 압축본과 매니페스트를 한 폴더에 생성한다.
+
+```powershell
+.\scripts\backup_service.ps1 -EnvFile '.env.service' -Destination '.\backups'
+
+# 복구는 현재 DB와 산출물을 교체하므로 명시적 확인 옵션이 필요하다.
+.\scripts\restore_service.ps1 `
+  -EnvFile '.env.service' `
+  -BackupPath '.\backups\20260720-120000' `
+  -ConfirmRestore
+```
+
+권장 보존 기준은 일일 백업 30일, 월간 백업 12개월, 감사로그 2년이다. 실제 삭제 자동화는 기관 기록물 보존 기준이 확정된 뒤 적용한다.
 
 ### MCP 고급분석 설치
 

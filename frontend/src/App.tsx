@@ -30,7 +30,11 @@ import {
 
 import {
   AnalysisContext,
+  AdminUser,
+  AuditLog,
+  ApiError,
   api,
+  AuthUser,
   ChatHistoryItem,
   ComparisonResult,
   ConversationSession,
@@ -75,7 +79,7 @@ const COMPARISON_GRADE_COLORS: Record<string, string> = {
 const STARTERS = [
   "고위험 비율이 가장 높은 읍면동 5곳을 알려줘",
   "노출성과 취약성 요인을 비교해줘",
-  "/보고서 작성",
+  "/보고서작성",
   "/공간분석",
 ];
 
@@ -172,6 +176,10 @@ function mcpChartLabel(chart: string) {
 }
 
 function App() {
+  const [authRequired, setAuthRequired] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(api.authState());
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
   const [regions, setRegions] = useState<Region[]>([]);
   const [sido, setSido] = useState("");
   const [district, setDistrict] = useState("");
@@ -200,16 +208,34 @@ function App() {
   const streamEnd = useRef<HTMLDivElement | null>(null);
   const eventSources = useRef<EventSource[]>([]);
 
+  const loadRegions = async () => {
+    try {
+      const items = await api.regions();
+      setRegions(items);
+      setAuthUser(api.authState());
+      setAuthRequired(false);
+      setLoadError("");
+      if (!items.length) return;
+      const initial = items.find((item) => item.name === "부산광역시") || items[0];
+      setSido(initial.name);
+      setDistrict(initial.districts.includes("수영구") ? "수영구" : initial.districts[0]);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setAuthRequired(true);
+        return;
+      }
+      setLoadError(error instanceof Error ? error.message : "지역 정보를 불러오지 못했습니다.");
+    }
+  };
+
   useEffect(() => {
-    api.regions()
-      .then((items) => {
-        setRegions(items);
-        if (!items.length) return;
-        const initial = items.find((item) => item.name === "부산광역시") || items[0];
-        setSido(initial.name);
-        setDistrict(initial.districts.includes("수영구") ? "수영구" : initial.districts[0]);
-      })
-      .catch((error) => setLoadError(error.message));
+    loadRegions();
+  }, []);
+
+  useEffect(() => {
+    const requireLogin = () => setAuthRequired(true);
+    window.addEventListener("coastal:unauthorized", requireLogin);
+    return () => window.removeEventListener("coastal:unauthorized", requireLogin);
   }, []);
 
   useEffect(() => {
@@ -333,6 +359,32 @@ function App() {
     return report;
   };
 
+  const subscribeReport = (jobId: string, id: string) => {
+    const source = new EventSource(`/api/reports/${jobId}/events`);
+    eventSources.current.push(source);
+    const finish = () => {
+      void refreshReport(jobId, id);
+      source.close();
+    };
+    source.addEventListener("stage_completed", () => void refreshReport(jobId, id));
+    source.addEventListener("job_completed", finish);
+    source.addEventListener("job_failed", finish);
+    source.addEventListener("job_cancelled", finish);
+  };
+
+  const cancelReport = async (message: ChatMessage) => {
+    if (!message.report) return;
+    await api.cancelReport(message.report.job_id);
+    await refreshReport(message.report.job_id, message.id);
+  };
+
+  const retryReport = async (message: ChatMessage) => {
+    if (!message.report) return;
+    const retried = await api.retryReport(message.report.job_id);
+    await refreshReport(retried.job_id, message.id);
+    subscribeReport(retried.job_id, message.id);
+  };
+
   const startReport = async (reportRegion: string | null) => {
     const id = messageId();
     setMessages((current) => [...current, {
@@ -351,17 +403,7 @@ function App() {
         ...(materials.length ? { materials } : {}),
       });
       await refreshReport(created.job_id, id);
-      const source = new EventSource(`/api/reports/${created.job_id}/events`);
-      eventSources.current.push(source);
-      source.addEventListener("stage_completed", () => refreshReport(created.job_id, id));
-      source.addEventListener("job_completed", () => {
-        refreshReport(created.job_id, id);
-        source.close();
-      });
-      source.addEventListener("job_failed", () => {
-        refreshReport(created.job_id, id);
-        source.close();
-      });
+      subscribeReport(created.job_id, id);
     } catch (error) {
       patchMessage(id, {
         kind: "error",
@@ -651,6 +693,13 @@ function App() {
     window.addEventListener("mouseup", stop);
   };
 
+  if (authRequired) {
+    return <LoginScreen onAuthenticated={async (user) => {
+      setAuthUser(user);
+      await loadRegions();
+    }} />;
+  }
+
   return (
     <div
       className="chat-app"
@@ -720,10 +769,10 @@ function App() {
           <div className="chat-title">
             <div><h1>연안재해 에이전트</h1></div>
           </div>
-          <button className="header-map-button" aria-label="공간분석 표시" onClick={() => openSpatial(region)}>
+          <button className="header-map-button header-control" aria-label="공간분석 표시" onClick={() => openSpatial(region)}>
             <Layers3 size={15} /> 공간분석
           </button>
-          <div className={`region-picker ${sido ? "equal-columns" : "national"}`}>
+          <div className={`region-picker header-control ${sido ? "equal-columns" : "national"}`}>
             <Map size={15} />
             <label>
               <span className="sr-only">시·도</span>
@@ -742,6 +791,24 @@ function App() {
               <ChevronDown size={13} />
             </label>}
           </div>
+          {authUser && <div className="account-menu">
+            <button className="account-summary header-control" type="button" aria-label="계정 메뉴 열기" onClick={() => setAccountOpen((current) => !current)}>
+              <span>{authUser.username.slice(0, 1).toUpperCase()}</span>
+              <div><strong>{authUser.username}</strong><small>{authUser.role === "admin" ? "관리자" : "사용자"}</small></div>
+              <ChevronDown size={13} />
+            </button>
+            {accountOpen && <div className="account-popover">
+              {authUser.role === "admin" && <button type="button" onClick={() => {
+                setAdminOpen(true);
+                setAccountOpen(false);
+              }}>사용자 관리</button>}
+              <button type="button" onClick={async () => {
+                await api.logout();
+                setAccountOpen(false);
+                setAuthRequired(true);
+              }}>로그아웃</button>
+            </div>}
+          </div>}
         </header>
 
         <section className="chat-scroll" aria-live="polite">
@@ -757,6 +824,8 @@ function App() {
                 onToggleMaterial={() => toggleMaterial(message)}
                 onOpenMap={openSpatial}
                 onSaveReport={(markdown) => saveDirectReport(message, markdown)}
+                onCancelReport={() => cancelReport(message)}
+                onRetryReport={() => retryReport(message)}
               />
             ))}
             <div ref={streamEnd} />
@@ -844,8 +913,157 @@ function App() {
         onRestore={restoreConversation}
         onDelete={deleteConversation}
       />}
+      {adminOpen && <AdminUserPanel onClose={() => setAdminOpen(false)} />}
     </div>
   );
+}
+
+function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => Promise<void> }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const authenticated = await api.login(username, password);
+      await onAuthenticated(authenticated.user);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "로그인에 실패했습니다.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return <main className="login-shell">
+    <section className="login-brand" aria-label="서비스 소개">
+      <img src={new URL("../../ci(white).png", import.meta.url).href} alt="GeoSR" />
+      <div>
+        <p>COASTAL RISK INTELLIGENCE</p>
+        <h1>데이터에 근거한<br />연안재해 의사결정</h1>
+        <span>공간자료 조회부터 분석, 검증, 보고서 작성까지 하나의 작업 공간에서 수행합니다.</span>
+      </div>
+    </section>
+    <section className="login-panel">
+      <form onSubmit={submit}>
+        <div className="login-kicker">SECURE WORKSPACE</div>
+        <h2>관리자 로그인</h2>
+        <p>승인된 계정으로 연안재해 에이전트에 접속하세요.</p>
+        <label>
+          <span>아이디</span>
+          <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required />
+        </label>
+        <label>
+          <span>비밀번호</span>
+          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required />
+        </label>
+        {error && <div className="login-error" role="alert">{error}</div>}
+        <button type="submit" disabled={submitting}>{submitting ? "확인 중…" : "로그인"}</button>
+        <small>접속 기록과 분석 작업은 계정별로 안전하게 분리·저장됩니다.</small>
+      </form>
+    </section>
+  </main>;
+}
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  "auth.login.succeeded": "로그인 성공",
+  "auth.login.failed": "로그인 실패",
+  "auth.logout": "로그아웃",
+  "admin.user.create": "사용자 생성",
+  "admin.user.status.update": "사용자 상태 변경",
+};
+
+function auditActionLabel(action: string) {
+  return AUDIT_ACTION_LABELS[action] || action;
+}
+
+function AdminUserPanel({ onClose }: { onClose: () => void }) {
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [role, setRole] = useState<"admin" | "user">("user");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const refreshAuditLogs = () => api.adminAuditLogs()
+    .then(setAuditLogs)
+    .catch(() => undefined);
+
+  useEffect(() => {
+    api.adminUsers()
+      .then(setUsers)
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "사용자 목록을 불러오지 못했습니다."))
+      .finally(() => setLoading(false));
+    void refreshAuditLogs();
+  }, []);
+
+  const createUser = async (event: FormEvent) => {
+    event.preventDefault();
+    setError("");
+    try {
+      const created = await api.createUser({ username, password, role });
+      setUsers((current) => [...current, {
+        ...created,
+        is_active: true,
+        created_at: new Date().toISOString(),
+      }]);
+      setUsername("");
+      setPassword("");
+      setRole("user");
+      void refreshAuditLogs();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "계정을 추가하지 못했습니다.");
+    }
+  };
+
+  const toggleUser = async (user: AdminUser) => {
+    setError("");
+    try {
+      const updated = await api.setUserActive(user.id, !user.is_active);
+      setUsers((current) => current.map((item) => item.id === user.id ? updated : item));
+      void refreshAuditLogs();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "계정 상태를 변경하지 못했습니다.");
+    }
+  };
+
+  return <div className="admin-overlay" onMouseDown={(event) => {
+    if (event.target === event.currentTarget) onClose();
+  }}>
+    <section className="admin-panel" role="dialog" aria-modal="true" aria-label="사용자 관리">
+      <header><div><small>ACCESS CONTROL</small><h2>사용자 관리</h2></div><button type="button" onClick={onClose}>닫기</button></header>
+      <form className="admin-create" onSubmit={createUser}>
+        <label><span>새 사용자 아이디</span><input value={username} onChange={(event) => setUsername(event.target.value)} minLength={3} required /></label>
+        <label><span>임시 비밀번호</span><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required /></label>
+        <label><span>권한</span><select value={role} onChange={(event) => setRole(event.target.value as "admin" | "user")}><option value="user">사용자</option><option value="admin">관리자</option></select></label>
+        <button type="submit">계정 추가</button>
+      </form>
+      {error && <div className="admin-error" role="alert">{error}</div>}
+      <div className="admin-users">
+        {loading && <p>사용자 목록을 불러오는 중입니다.</p>}
+        {!loading && users.map((user) => <article key={user.id}>
+          <span className="admin-user-avatar">{user.username.slice(0, 1).toUpperCase()}</span>
+          <div><strong>{user.username}</strong><small>{user.role === "admin" ? "관리자" : "사용자"}</small></div>
+          <b className={`admin-user-status ${user.is_active ? "active" : "inactive"}`}>{user.is_active ? "활성" : "비활성"}</b>
+          <button type="button" aria-label={`${user.username} 계정 ${user.is_active ? "비활성화" : "활성화"}`} onClick={() => toggleUser(user)}>{user.is_active ? "비활성화" : "활성화"}</button>
+        </article>)}
+      </div>
+      <section className="admin-audit" aria-label="접속 및 계정 변경 이력">
+        <header><div><small>AUDIT TRAIL</small><h3>접속·변경 이력</h3></div><b>최근 {auditLogs.length}건</b></header>
+        {auditLogs.length === 0 && <p>기록된 관리자 활동이 없습니다.</p>}
+        {auditLogs.map((entry) => <article key={entry.id}>
+          <span className={`audit-mark ${entry.action.endsWith("failed") ? "failed" : ""}`} />
+          <div><strong>{auditActionLabel(entry.action)}</strong><small>{entry.ip_address || "내부 시스템"}</small></div>
+          <time>{formatHistoryTime(entry.created_at)}</time>
+        </article>)}
+      </section>
+    </section>
+  </div>;
 }
 
 function AnalysisHistoryPanel({
@@ -948,7 +1166,7 @@ function Welcome({ region, onSelect }: { region: string | null; onSelect: (value
     <div className="starter-grid">
       <button onClick={() => onSelect(STARTERS[0])}><span className="starter-number">01</span><Database size={19} /><span><strong>데이터 질의</strong><small>고위험 지역 순위를 실제 값으로 비교</small></span><ArrowUp size={14} /></button>
       <button onClick={() => onSelect(STARTERS[1])}><span className="starter-number">02</span><FileChartColumn size={19} /><span><strong>요인 분석</strong><small>위험성·노출성·취약성 근거 탐색</small></span><ArrowUp size={14} /></button>
-      <button onClick={() => onSelect(STARTERS[2])}><span className="starter-number">03</span><Sparkles size={19} /><span><strong>/보고서 작성</strong><small>지도·그래프·검증 보고서 자동 생성</small></span><ArrowUp size={14} /></button>
+      <button onClick={() => onSelect(STARTERS[2])}><span className="starter-number">03</span><Sparkles size={19} /><span><strong>/보고서작성</strong><small>지도·그래프·검증 보고서 자동 생성</small></span><ArrowUp size={14} /></button>
     </div>
   </div>;
 }
@@ -960,6 +1178,8 @@ function ChatTurn({
   onToggleMaterial,
   onOpenMap,
   onSaveReport,
+  onCancelReport,
+  onRetryReport,
 }: {
   message: ChatMessage;
   region: string | null;
@@ -967,6 +1187,8 @@ function ChatTurn({
   onToggleMaterial: () => void;
   onOpenMap: (region: string | null, context?: string, grades?: string[], focusNames?: string[]) => void;
   onSaveReport: (markdown: string) => Promise<void>;
+  onCancelReport: () => Promise<void>;
+  onRetryReport: () => Promise<void>;
 }) {
   const user = message.role === "user";
   return <article className={`chat-turn ${user ? "user-turn" : "assistant-turn"}`}>
@@ -994,6 +1216,8 @@ function ChatTurn({
           region={region}
           onOpenMap={onOpenMap}
           onSave={onSaveReport}
+          onCancel={onCancelReport}
+          onRetry={onRetryReport}
         />
       )}
     </div>
@@ -1235,6 +1459,8 @@ function ReportMessage({
   region,
   onOpenMap,
   onSave,
+  onCancel,
+  onRetry,
 }: {
   job: ReportJob;
   preview: string;
@@ -1242,11 +1468,17 @@ function ReportMessage({
   region: string | null;
   onOpenMap: (region: string | null, context?: string, grades?: string[], focusNames?: string[]) => void;
   onSave: (markdown: string) => Promise<void>;
+  onCancel: () => Promise<void>;
+  onRetry: () => Promise<void>;
 }) {
   const result = job.result || {};
   const figures = (result.figures || {}) as Record<string, string>;
   const completed = job.status === "completed";
   const failed = job.status === "failed";
+  const cancelled = job.status === "cancelled";
+  const cancelling = job.status === "cancel_requested";
+  const canCancel = job.status === "queued" || job.status === "running";
+  const canRetry = failed || cancelled;
   const [selectedEvidence, setSelectedEvidence] = useState<ProvenanceEntry | null>(null);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -1254,6 +1486,21 @@ function ReportMessage({
   const [editLoading, setEditLoading] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState("");
+  const [jobActionLoading, setJobActionLoading] = useState(false);
+  const [jobActionError, setJobActionError] = useState("");
+
+  const runJobAction = async (action: () => Promise<void>) => {
+    if (jobActionLoading) return;
+    setJobActionLoading(true);
+    setJobActionError("");
+    try {
+      await action();
+    } catch (error) {
+      setJobActionError(error instanceof Error ? error.message : "보고서 작업 요청에 실패했습니다.");
+    } finally {
+      setJobActionLoading(false);
+    }
+  };
 
   const beginEditing = async () => {
     setEditLoading(true);
@@ -1304,10 +1551,10 @@ function ReportMessage({
 
   return <div className="report-message">
     <div className="report-intro">
-      <div><span className="report-icon"><FileText size={19} /></span><div><strong>{region ? displayRegionName(region) : "전국"} 연안재해 위험평가</strong><p>{completed ? "보고서 작성이 완료되었습니다." : failed ? "보고서 작업이 중단되었습니다." : "보고서 작업을 준비하고 있습니다."}</p></div></div>
-      <span className={`status-badge ${completed ? "complete" : failed ? "failed" : "running"}`}>
-        {completed ? <Check size={13} /> : <span className="status-spinner" />}
-        {completed ? "완료" : failed ? "실패" : "작성 중"}
+      <div><span className="report-icon"><FileText size={19} /></span><div><strong>{region ? displayRegionName(region) : "전국"} 연안재해 위험평가</strong><p>{completed ? "보고서 작성이 완료되었습니다." : failed ? "보고서 작업이 중단되었습니다." : cancelled ? "보고서 작업을 취소했습니다." : cancelling ? "안전하게 취소하는 중입니다." : "보고서 작업을 준비하고 있습니다."}</p></div></div>
+      <span className={`status-badge ${completed ? "complete" : failed ? "failed" : cancelled ? "cancelled" : "running"}`}>
+        {completed ? <Check size={13} /> : failed || cancelled ? <X size={13} /> : <span className="status-spinner" />}
+        {completed ? "완료" : failed ? "실패" : cancelled ? "취소됨" : cancelling ? "취소 중" : "작성 중"}
       </span>
     </div>
     <div className="stage-track">
@@ -1322,6 +1569,22 @@ function ReportMessage({
     {result.analysis_trace && <div className="data-trace"><Database size={14} /> DuckDB 조회 <strong>{result.analysis_trace.query_count}회</strong><span />GPKG 공간 레이어 반영</div>}
     {Object.keys(figures).length > 0 && <InlineFigures figures={figures} jobId={job.job_id} />}
     {failed && <div className="message-error"><CircleAlert size={16} /> {job.errors.join(" · ")}</div>}
+    {(canCancel || canRetry || jobActionError) && <div className="report-job-controls">
+      {canCancel && <button
+        type="button"
+        aria-label="보고서 작업 취소"
+        disabled={jobActionLoading}
+        onClick={() => void runJobAction(onCancel)}
+      ><X size={16} /> {jobActionLoading ? "취소 요청 중…" : "작업 취소"}</button>}
+      {canRetry && <button
+        type="button"
+        className="primary"
+        aria-label="보고서 작업 재시도"
+        disabled={jobActionLoading}
+        onClick={() => void runJobAction(onRetry)}
+      ><Sparkles size={16} /> {jobActionLoading ? "재시도 준비 중…" : "다시 실행"}</button>}
+      {jobActionError && <p><CircleAlert size={15} /> {jobActionError}</p>}
+    </div>}
     {completed && <>
       <div className="report-actions">
         <div><ShieldCheck size={15} /><span>최종 수치 검증</span><strong>{result.verify_trace?.result === "passed" ? "통과" : "폴백 적용"}</strong></div>
