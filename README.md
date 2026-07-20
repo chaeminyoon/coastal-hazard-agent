@@ -29,6 +29,9 @@
 | 보고서 편집 | 웹에서 Markdown 수정 또는 채팅으로 장 수정 | 수치·지역명을 다시 검증하고 원본을 보존한 새 버전으로 저장 |
 | 지도 이미지 활용 | 현재 공간분석 화면을 저장하거나 보고서에 추가 | 선택 항목·등급 기준의 PNG를 생성하고 보고서 자료로 연결 |
 | 세션·작업 이력 | 이전 대화를 불러와 후속 질문 | 대화, 분석 문맥, 보고서와 MCP 작업 이력을 저장·복원·삭제 |
+| 다중 사용자 인증 | 승인된 계정으로 로그인 | 서명 쿠키와 CSRF 검증을 적용하고 사용자별 대화·분석 이력을 분리 |
+| 관리자 기능 | 사용자 생성·비활성화와 접속 이력 확인 | 관리자 권한을 검증하고 로그인·계정 변경 감사로그를 PostgreSQL에 기록 |
+| 비동기 보고서 작업 | 보고서 작성 상태 확인, 취소 또는 재시도 | Redis/RQ 워커에서 장시간 작업을 실행하고 API와 독립적으로 상태·산출물을 보존 |
 
 각 기능의 요청부터 데이터 처리, 화면 반영까지의 상세 흐름은 [기능 구현 상세](docs/FEATURES.md)에서 확인할 수 있다.
 
@@ -138,16 +141,30 @@ flowchart LR
     O2 --> UI
 ```
 
-프런트엔드는 분석 상태를 대화 세션 단위로 유지한다. 백엔드는 원본 DuckDB와 GPKG를 읽기 전용으로 조회하며, 생성된 보고서·차트·지도와 이력만 데모 프로젝트의 `outputs`에 저장한다.
+프런트엔드는 분석 상태를 대화 세션 단위로 유지한다. 백엔드는 원본 DuckDB와 GPKG를 읽기 전용으로 조회한다. 다중 사용자 서비스에서는 계정·대화·분석 이력을 PostgreSQL에, 보고서 작업 상태를 Redis에, 생성된 보고서·차트·지도는 API와 워커가 함께 사용하는 산출물 볼륨에 저장한다.
+
+### 다중 사용자 서비스 구성
+
+| 구성요소 | 수량 | 역할 |
+|---|---:|---|
+| Nginx Gateway | 1 | 단일 접속 주소 제공, 로그인 요청 제한, 두 API에 최소 연결 방식으로 트래픽 분산 |
+| FastAPI | 2 | 인증, 데이터 질의, 공간분석, 대화·관리자·보고서 API 처리 |
+| RQ Worker | 1 | 보고서 생성·재시도·취소 요청을 API 프로세스와 분리해 실행 |
+| PostgreSQL | 1 | 사용자, 세션, 대화, 분석 이력, 보고서 작업과 감사로그 영구 저장 |
+| Redis | 1 | 보고서 작업 큐와 실행 상태 전달 |
+| Alembic | 1회 실행 | 서비스 시작 전에 PostgreSQL 스키마를 최신 버전으로 마이그레이션 |
+
+사용자는 Nginx의 단일 주소로 접속하며 어떤 API 인스턴스가 요청을 처리해도 동일한 사용자 데이터와 보고서 상태를 확인할 수 있다. 관리자 계정은 CLI로 최초 생성하고, 이후 웹 관리자 화면에서 일반 사용자와 추가 관리자를 생성하거나 비활성화할 수 있다.
 
 ## 기술 스택
 
 - **Frontend**: React 19, TypeScript, Vite, React Leaflet, Lucide
-- **Backend**: Python 3.12, FastAPI, Pydantic, SSE
-- **Data**: DuckDB, pandas, GeoPandas, Pyogrio, GeoPackage
+- **Backend**: Python 3.12, FastAPI, Pydantic, SSE, signed session, CSRF
+- **Data**: DuckDB, PostgreSQL, Redis, pandas, GeoPandas, Pyogrio, GeoPackage
 - **Agent**: LangGraph, OpenAI/Anthropic 호환 서술 단계
 - **Documents**: Markdown, HWPX 변환
 - **Advanced analysis**: Model Context Protocol, Data-Analyze-MCP
+- **Service**: Nginx, Docker Compose, RQ Worker, Alembic
 - **Quality**: Pytest, Vitest, Testing Library, TypeScript, Ruff, Playwright
 
 ## 설계에서 해결한 문제
@@ -167,6 +184,10 @@ flowchart LR
 ### 4. 정형·공간·문서 워크플로 통합
 
 DuckDB 조회 결과는 채팅 카드와 MCP 차트로, GPKG 결과는 인라인 지도와 보고서 이미지로, 검증된 분석 결과는 Markdown·HWPX 보고서로 연결된다. 사용자가 도구 사이에서 데이터를 수동 복사할 필요가 없도록 한 것이 핵심이다.
+
+### 5. 다중 사용자와 장시간 작업 분리
+
+사용자별 대화와 분석 이력을 PostgreSQL에 저장하고 모든 조회에 사용자 범위를 적용했다. 보고서 생성은 Redis/RQ 워커로 분리해 API 요청이 끝난 뒤에도 계속 실행되며, 채팅 화면에서 진행 상태를 확인하고 실패 작업을 다시 실행하거나 실행 중인 작업을 취소할 수 있다. 로그인·로그아웃·계정 변경은 감사로그로 남겨 관리자가 확인한다.
 
 ## 검증 현황
 
@@ -291,8 +312,10 @@ backend/coastal_web/     FastAPI API, 질의·공간·보고서 서비스
 frontend/src/            React 대화 UI와 공간분석 화면
 tests/                   백엔드 API·서비스 회귀 테스트
 docs/                    기능별 포트폴리오 문서와 공개 이미지
-scripts/                 MCP 설치 및 운영 보조 스크립트
-outputs/                 작업 결과·이력·업로드 파일 (Git 제외)
+deploy/                  Docker 이미지, Compose, Nginx Gateway 설정
+migrations/              PostgreSQL Alembic 스키마 버전
+scripts/                 MCP 설치, 서비스 백업·복구 운영 스크립트
+outputs/                 로컬 실행 작업 결과·업로드 파일 (Git 제외)
 run.ps1                  빌드 확인 후 단일 서버 실행
 ```
 
