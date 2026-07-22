@@ -1,5 +1,5 @@
 import { ChangeEvent, CSSProperties, MouseEvent as ReactMouseEvent, useEffect, useMemo, useState } from "react";
-import type { Feature, FeatureCollection, GeoJsonObject } from "geojson";
+import type { Feature, FeatureCollection, GeoJsonObject, Polygon as GeoJSONPolygon } from "geojson";
 import { geoJSON } from "leaflet";
 import {
   BarChart3,
@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { displayRegionName } from "./conversation";
-import { GeoJSON, MapContainer, TileLayer, useMap } from "react-leaflet";
+import { GeoJSON, MapContainer, Polygon, Polyline, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 
 import {
@@ -30,7 +30,10 @@ import {
   SpatialGradeMetric,
   SpatialLayer,
   SpatialMapExport,
+  SpatialScenario,
+  SpatialSelectionAnalysis,
 } from "./api";
+import { downloadInBrowser } from "./download";
 
 const GRADE_COLORS: Record<string, string> = {
   "1": "#22a06b",
@@ -78,14 +81,48 @@ export function watchMapResize(
   return () => observer.disconnect();
 }
 
+type SelectionPoint = [number, number];
+type ExportBackground = "satellite" | "composite" | "transparent";
+type ExportExtent = "region" | "viewport" | "selection";
+
+export function buildSelectionGeometry(points: SelectionPoint[]): GeoJSONPolygon {
+  if (points.length < 3) throw new Error("영역을 만들려면 지도에 점을 3개 이상 지정해 주세요.");
+  const coordinates = points.map(([lat, lng]) => [lng, lat]);
+  return { type: "Polygon", coordinates: [[...coordinates, coordinates[0]]] };
+}
+
+export function selectionPositions(geometry: GeoJSONPolygon): SelectionPoint[] {
+  const ring = geometry.coordinates[0] || [];
+  const points = ring.map(([lng, lat]) => [lat, lng] as SelectionPoint);
+  if (points.length > 1) {
+    const first = points[0];
+    const last = points[points.length - 1];
+    if (first[0] === last[0] && first[1] === last[1]) points.pop();
+  }
+  return points;
+}
+
+export function boundsGeometry(bounds: { south: number; west: number; north: number; east: number }): GeoJSONPolygon {
+  return {
+    type: "Polygon",
+    coordinates: [[
+      [bounds.west, bounds.south], [bounds.east, bounds.south],
+      [bounds.east, bounds.north], [bounds.west, bounds.north],
+      [bounds.west, bounds.south],
+    ]],
+  };
+}
+
 type Props = {
   region: string | null;
   context: string;
   focusGrades: string[];
   focusNames: string[];
+  focusMetric: string;
   reportMaterialIds: string[];
   onClose: () => void;
   onAsk: (question: string) => void;
+  onShareSelection: (analysis: SpatialSelectionAnalysis) => void;
   onAddReportMaterial: (material: ReportMaterial) => void;
   onRemoveReportMaterial: (sourceId: string) => void;
 };
@@ -95,16 +132,18 @@ function SpatialStudio({
   context,
   focusGrades,
   focusNames,
+  focusMetric,
   reportMaterialIds,
   onClose,
   onAsk,
+  onShareSelection,
   onAddReportMaterial,
   onRemoveReportMaterial,
 }: Props) {
   const [layer, setLayer] = useState<SpatialLayer | null>(null);
   const [collection, setCollection] = useState<SpatialFeatureCollection | null>(null);
   const [grades, setGrades] = useState<string[]>(focusGrades);
-  const [metricId, setMetricId] = useState("overall");
+  const [metricId, setMetricId] = useState(focusMetric);
   const [visible, setVisible] = useState(true);
   const [opacity, setOpacity] = useState(68);
   const [selected, setSelected] = useState<Properties | null>(null);
@@ -122,8 +161,27 @@ function SpatialStudio({
   const [annotationField, setAnnotationField] = useState("");
   const [annotationLoading, setAnnotationLoading] = useState(false);
   const [annotationError, setAnnotationError] = useState("");
+  const [drawing, setDrawing] = useState(false);
+  const [selectionPoints, setSelectionPoints] = useState<SelectionPoint[]>([]);
+  const [selection, setSelection] = useState<SpatialSelectionAnalysis | null>(null);
+  const [selectionLoading, setSelectionLoading] = useState(false);
+  const [selectionError, setSelectionError] = useState("");
+  const [scenarios, setScenarios] = useState<SpatialScenario[]>([]);
+  const [scenariosOpen, setScenariosOpen] = useState(false);
+  const [scenarioName, setScenarioName] = useState("");
+  const [scenarioLoading, setScenarioLoading] = useState(false);
+  const [viewportGeometry, setViewportGeometry] = useState<GeoJSONPolygon | null>(null);
+  const [exportOptionsOpen, setExportOptionsOpen] = useState(false);
+  const [exportBackground, setExportBackground] = useState<ExportBackground>("composite");
+  const [exportExtent, setExportExtent] = useState<ExportExtent>("region");
+  const [sharingSelection, setSharingSelection] = useState(false);
 
   useEffect(() => setGrades(focusGrades), [focusGrades]);
+  useEffect(() => setMetricId(focusMetric), [focusMetric]);
+
+  useEffect(() => {
+    api.spatialScenarios().then(setScenarios).catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     setExported(null);
@@ -187,19 +245,171 @@ function SpatialStudio({
       : [...current, grade].sort());
   };
 
+  const resetSelection = () => {
+    setDrawing(false);
+    setSelectionPoints([]);
+    setSelection(null);
+    setSelectionError("");
+  };
+
+  const analyzeArea = async (geometry?: GeoJSONPolygon) => {
+    if (!region) return;
+    setSelectionLoading(true);
+    setSelectionError("");
+    try {
+      const area = geometry || buildSelectionGeometry(selectionPoints);
+      const result = await api.spatialSelection({ region, metric: metricId, grades, geometry: area });
+      setSelection(result);
+      setSelectionPoints(selectionPositions(result.geometry));
+      setDrawing(false);
+    } catch (reason) {
+      setSelectionError(reason instanceof Error ? reason.message : "선택 영역 분석에 실패했습니다.");
+    } finally {
+      setSelectionLoading(false);
+    }
+  };
+
+  const saveScenario = async () => {
+    if (!region) return;
+    setScenarioLoading(true);
+    setSelectionError("");
+    try {
+      const saved = await api.saveSpatialScenario({
+        name: scenarioName.trim() || `${displayRegionName(region)} 사용자 영역`,
+        region,
+        metric: metricId,
+        grades,
+        geometry: buildSelectionGeometry(selectionPoints),
+      });
+      setScenarios((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
+      setScenarioName("");
+      setScenariosOpen(true);
+    } catch (reason) {
+      setSelectionError(reason instanceof Error ? reason.message : "분석 시나리오를 저장하지 못했습니다.");
+    } finally {
+      setScenarioLoading(false);
+    }
+  };
+
+  const runScenario = async (scenario: SpatialScenario) => {
+    setScenarioLoading(true);
+    setSelectionError("");
+    setMetricId(scenario.metric);
+    setGrades(scenario.grades);
+    setSelectionPoints(selectionPositions(scenario.geometry));
+    try {
+      const result = await api.runSpatialScenario(scenario.id);
+      setSelection(result);
+      setScenarios((current) => current.map((item) => item.id === scenario.id
+        ? { ...item, latest_result: result, last_run_at: new Date().toISOString() }
+        : item));
+    } catch (reason) {
+      setSelectionError(reason instanceof Error ? reason.message : "분석 시나리오를 재실행하지 못했습니다.");
+    } finally {
+      setScenarioLoading(false);
+    }
+  };
+
+  const deleteScenario = async (scenarioId: string) => {
+    setScenarioLoading(true);
+    setSelectionError("");
+    try {
+      await api.deleteSpatialScenario(scenarioId);
+      setScenarios((current) => current.filter((item) => item.id !== scenarioId));
+    } catch (reason) {
+      setSelectionError(reason instanceof Error ? reason.message : "분석 시나리오를 삭제하지 못했습니다.");
+    } finally {
+      setScenarioLoading(false);
+    }
+  };
+
+  const selectionMaterialId = selection ? `selection:${selection.selection_id}` : "";
+  const selectionMaterialSelected = selectionMaterialId
+    ? reportMaterialIds.includes(selectionMaterialId)
+    : false;
+
+  const selectionWithImage = async (analysis: SpatialSelectionAnalysis) => {
+    const exportedMap = await createMapImage({
+      background: "transparent",
+      extent: "selection",
+      geometry: analysis.geometry,
+    });
+    return {
+      ...analysis,
+      report_material: {
+        ...analysis.report_material,
+        spatial_image: {
+          image_id: exportedMap.image_id,
+          filename: exportedMap.filename,
+          caption: exportedMap.caption,
+        },
+      },
+    };
+  };
+
+  const shareSelection = async () => {
+    if (!selection) return;
+    setSharingSelection(true);
+    setExportError("");
+    try {
+      const enriched = await selectionWithImage(selection);
+      setSelection(enriched);
+      onShareSelection(enriched);
+    } catch (reason) {
+      setExportError(reason instanceof Error ? reason.message : "선택 격자 분석 지도를 만들지 못했습니다.");
+      onShareSelection(selection);
+    } finally {
+      setSharingSelection(false);
+    }
+  };
+
+  const toggleSelectionMaterial = async () => {
+    if (!selection) return;
+    if (selectionMaterialSelected) {
+      onRemoveReportMaterial(selectionMaterialId);
+      return;
+    }
+    setExporting(true);
+    setExportError("");
+    try {
+      const enriched = selection.report_material.spatial_image
+        ? selection
+        : await selectionWithImage(selection);
+      setSelection(enriched);
+      onAddReportMaterial({ source_id: selectionMaterialId, ...enriched.report_material });
+    } catch (reason) {
+      setExportError(reason instanceof Error ? reason.message : "선택 격자 보고서 지도를 만들지 못했습니다.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const askAboutSelection = () => {
     if (!selected) return;
     const place = selected.ADM_NM || selected.SGG_NM || region;
     onAsk(`${place} ${selected.FTR_IDN} 격자의 ${metric.label} 등급과 위험 요인을 실제 데이터로 분석해줘`);
   };
 
-  const createMapImage = async () => {
+  const createMapImage = async (options: {
+    background?: ExportBackground;
+    extent?: ExportExtent;
+    geometry?: GeoJSONPolygon;
+  } = {}) => {
     if (!region) throw new Error("이미지를 만들 지역을 먼저 선택해주세요.");
+    const background = options.background || (baseMap === "satellite" ? "satellite" : "composite");
+    const extent = options.extent || "region";
+    const geometry = options.geometry || (
+      extent === "selection" ? selection?.geometry : extent === "viewport" ? viewportGeometry : undefined
+    );
+    if (extent !== "region" && !geometry) throw new Error("저장할 지도 범위를 확인해주세요.");
     const result = await api.spatialExport({
       region,
       metric: metricId,
       grades,
       focus_names: focusNames,
+      background,
+      extent,
+      ...(geometry ? { geometry } : {}),
     });
     setExported(result);
     return result;
@@ -209,7 +419,9 @@ function SpatialStudio({
     setExporting(true);
     setExportError("");
     try {
-      await createMapImage();
+      const result = await createMapImage({ background: exportBackground, extent: exportExtent });
+      downloadInBrowser(result.download_url, result.filename);
+      setExportOptionsOpen(false);
     } catch (reason) {
       setExportError(reason instanceof Error ? reason.message : "지도 이미지를 만들지 못했습니다.");
     } finally {
@@ -340,6 +552,61 @@ function SpatialStudio({
             {grades.includes(grade) && <Check size={11} />}
           </button>)}
         </div>
+        <div className="layer-subtitle"><MousePointer2 size={13} /> 사용자 지정 영역</div>
+        <div className="selection-tools">
+          <button
+            className={drawing ? "active" : ""}
+            aria-label="사용자 영역 그리기"
+            aria-pressed={drawing}
+            onClick={() => {
+              if (!drawing) {
+                setSelectionPoints([]);
+                setSelection(null);
+                setSelectionError("");
+              }
+              setDrawing((current) => !current);
+            }}
+          >{drawing ? "점 지정 중" : "영역 그리기"}</button>
+          <button
+            aria-label="선택 영역 분석 실행"
+            disabled={selectionPoints.length < 3 || selectionLoading}
+            onClick={() => analyzeArea()}
+          >{selectionLoading ? "분석 중" : "통계·중첩 분석"}</button>
+          <button
+            aria-label="선택 영역 초기화"
+            disabled={!selectionPoints.length && !selection}
+            onClick={resetSelection}
+          >초기화</button>
+        </div>
+        <small className="selection-help">
+          {drawing ? `지도에서 꼭짓점을 클릭하세요 · 현재 ${selectionPoints.length}개` : "3개 이상의 꼭짓점으로 분석 영역을 지정합니다."}
+        </small>
+        {selectionPoints.length >= 3 && <div className="scenario-save-row">
+          <input
+            aria-label="분석 시나리오 이름"
+            value={scenarioName}
+            placeholder="시나리오 이름"
+            onChange={(event) => setScenarioName(event.target.value)}
+          />
+          <button disabled={scenarioLoading} onClick={saveScenario}>저장</button>
+        </div>}
+        <button
+          className="scenario-list-toggle"
+          aria-label="저장 시나리오 보기"
+          aria-expanded={scenariosOpen}
+          onClick={() => setScenariosOpen((current) => !current)}
+        >저장 시나리오 <span>{scenarios.length}</span></button>
+        {scenariosOpen && <div className="scenario-list">
+          {scenarios.length === 0 && <small>저장된 시나리오가 없습니다.</small>}
+          {scenarios.map((scenario) => <div key={scenario.id}>
+            <button disabled={scenarioLoading} onClick={() => runScenario(scenario)}>
+              <strong>{scenario.name}</strong>
+              <small>{displayRegionName(scenario.region)} · {scenario.grades.length ? `${scenario.grades.join("·")}등급` : "전체 등급"}</small>
+            </button>
+            <button aria-label={`${scenario.name} 삭제`} disabled={scenarioLoading} onClick={() => deleteScenario(scenario.id)}><X size={12} /></button>
+          </div>)}
+        </div>}
+        {selectionError && <small className="selection-error" role="alert">{selectionError}</small>}
         <label className="opacity-control">
           <span>레이어 불투명도 <b>{opacity}%</b></span>
           <input type="range" min="20" max="100" value={opacity} onChange={(event) => setOpacity(Number(event.target.value))} />
@@ -348,7 +615,10 @@ function SpatialStudio({
           <button
             aria-label="현재 지도 이미지 저장"
             disabled={exporting || !region}
-            onClick={saveMapImage}
+            onClick={() => {
+              setExportBackground(baseMap === "satellite" ? "satellite" : "composite");
+              setExportOptionsOpen(true);
+            }}
           ><Download size={13} /> {exporting ? "이미지 생성 중" : "이미지 저장"}</button>
           <button
             className={materialSelected ? "selected" : ""}
@@ -358,11 +628,49 @@ function SpatialStudio({
           >{materialSelected ? <BookMarked size={13} /> : <BookmarkPlus size={13} />}
             {materialSelected ? "보고서에 담김" : "보고서에 추가"}
           </button>
-          {exported && <a href={exported.download_url} download={exported.filename}>
+          {exported && <a
+            href={exported.download_url}
+            download={exported.filename}
+            onClick={(event) => {
+              event.preventDefault();
+              downloadInBrowser(exported.download_url, exported.filename);
+            }}
+          >
             <Download size={12} /> PNG 다운로드
           </a>}
           {exportError && <small role="alert">{exportError}</small>}
         </div>
+        {exportOptionsOpen && <div className="map-export-dialog" role="dialog" aria-label="지도 이미지 저장 옵션">
+          <div className="map-export-dialog-head"><strong>이미지 저장 옵션</strong><button aria-label="지도 이미지 저장 옵션 닫기" onClick={() => setExportOptionsOpen(false)}><X size={13} /></button></div>
+          <fieldset>
+            <legend>백그라운드</legend>
+            {([
+              ["satellite", "위성영상"], ["composite", "종합지도"], ["transparent", "투명"],
+            ] as Array<[ExportBackground, string]>).map(([value, label]) => <label key={value}>
+              <input type="radio" name="export-background" value={value} checked={exportBackground === value} onChange={() => setExportBackground(value)} />
+              <span>{label}</span>
+            </label>)}
+          </fieldset>
+          <fieldset>
+            <legend>대상지역</legend>
+            {([
+              ["region", "지역 전체"], ["viewport", "현재 화면"], ["selection", "선택 격자"],
+            ] as Array<[ExportExtent, string]>).map(([value, label]) => <label key={value} className={value === "selection" && !selection ? "disabled" : ""}>
+              <input
+                type="radio"
+                name="export-extent"
+                value={value}
+                disabled={value === "selection" && !selection}
+                checked={exportExtent === value}
+                onChange={() => setExportExtent(value)}
+              />
+              <span>{label}</span>
+            </label>)}
+          </fieldset>
+          <button className="map-export-confirm" disabled={exporting} onClick={saveMapImage}>
+            <Download size={13} /> {exporting ? "생성 중" : "옵션대로 이미지 생성"}
+          </button>
+        </div>}
         <div className="layer-subtitle"><Upload size={13} /> 지역 annotation</div>
         <label className="annotation-upload">
           <input
@@ -429,6 +737,11 @@ function SpatialStudio({
         <div className="map-canvas">
           <MapContainer center={[35.15, 129.11]} zoom={12} zoomControl className="leaflet-map">
             <MapResizeInvalidator />
+            <MapViewportReporter onChange={setViewportGeometry} />
+            <AreaDrawing
+              enabled={drawing}
+              onPoint={(point) => setSelectionPoints((current) => [...current, point])}
+            />
             {baseMap === "street" ? <TileLayer
               key="street"
               attribution="&copy; OpenStreetMap contributors"
@@ -447,6 +760,17 @@ function SpatialStudio({
                 mapLayer.bindTooltip(`${properties.ADM_NM || "격자"} · ${metric.label} ${properties[metric.grade_column] || "-"}등급`);
                 mapLayer.on("click", () => setSelected(properties));
               }}
+            />}
+            {selectionPoints.length > 0 && (selectionPoints.length >= 3
+              ? <Polygon
+                positions={selectionPoints}
+                pathOptions={{ color: "#075fcb", weight: 3, fillColor: "#1683ed", fillOpacity: 0.12 }}
+              />
+              : <Polyline positions={selectionPoints} pathOptions={{ color: "#075fcb", weight: 3, dashArray: "7 6" }} />)}
+            {selection && <GeoJSON
+              key={`selection-${selection.selection_id}`}
+              data={selection.feature_collection as GeoJsonObject}
+              style={() => ({ color: "#042f66", weight: 2.4, fillColor: "#00a7b5", fillOpacity: 0.48 })}
             />}
             {annotationVisible && annotation && <GeoJSON
               key={`${annotation.id}-${annotationField}-${baseMap}`}
@@ -470,6 +794,7 @@ function SpatialStudio({
             />}
             {collection && features.length > 0 && <FitToFeatures collection={collection} />}
             {annotationVisible && annotation && <FitToFeatures collection={annotation.geojson} />}
+            {selection && <FitToFeatures collection={selection.feature_collection} />}
           </MapContainer>
           {loading && <div className="map-loading"><span /><p>GPKG 공간 레이어를 조회하고 있습니다.</p></div>}
           {error && <div className="map-error"><CircleAlert size={16} /> {error}</div>}
@@ -479,6 +804,28 @@ function SpatialStudio({
             {(metric.grade_counts[""] || 0) > 0 && <span><i style={{ background: "#9aa8b8" }} /> 미평가</span>}
           </div>
           {selected && <FeatureInspector properties={selected} metric={metric} onAsk={askAboutSelection} onClose={() => setSelected(null)} />}
+          {selection && <div className="selection-result-card">
+            <div><span>선택 영역 분석</span><button aria-label="선택 영역 분석 닫기" onClick={() => setSelection(null)}><X size={13} /></button></div>
+            <strong>{selection.summary}</strong>
+            <dl className="selection-metrics">
+              <div><dt>선택 격자</dt><dd>{selection.stats.selected_count.toLocaleString()}개</dd></div>
+              <div><dt>평균 등급</dt><dd>{selection.stats.average_grade ?? "-"}</dd></div>
+              <div><dt>4·5등급</dt><dd>{selection.stats.high_risk_count.toLocaleString()}개 · {selection.stats.high_risk_pct}%</dd></div>
+            </dl>
+            {selection.overlaps.length > 0 && <div className="overlap-list">
+              <span>항목별 고위험 중첩</span>
+              {selection.overlaps.slice(0, 4).map((item) => <div key={item.metric_id}>
+                <small>{item.label}</small><b>{item.high_risk_count.toLocaleString()}개</b><em>{item.high_risk_pct}%</em>
+              </div>)}
+            </div>}
+            <div className="selection-result-actions">
+              <button disabled={sharingSelection} onClick={shareSelection}><MessageSquareText size={13} /> {sharingSelection ? "분석 정리 중" : "채팅에 분석 표시"}</button>
+              <button disabled={exporting} className={selectionMaterialSelected ? "selected" : ""} onClick={toggleSelectionMaterial}>
+                {selectionMaterialSelected ? <BookMarked size={13} /> : <BookmarkPlus size={13} />}
+                {selectionMaterialSelected ? "보고서 자료에 포함됨" : "보고서 자료에 추가"}
+              </button>
+            </div>
+          </div>}
         </div>
 
         <div className={`attribute-dock ${tableOpen ? "open" : ""}`}>
@@ -500,6 +847,15 @@ function SpatialStudio({
       </section>
     </div>
   </aside>;
+}
+
+function AreaDrawing({ enabled, onPoint }: { enabled: boolean; onPoint: (point: SelectionPoint) => void }) {
+  useMapEvents({
+    click(event) {
+      if (enabled) onPoint([event.latlng.lat, event.latlng.lng]);
+    },
+  });
+  return null;
 }
 
 function featureStyle(feature: Feature | undefined, opacity: number, selectedId: string, gradeColumn: string) {
@@ -532,6 +888,26 @@ function MapResizeInvalidator() {
     }
     return watchMapResize(map, ResizeObserver);
   }, [map]);
+  return null;
+}
+
+function MapViewportReporter({ onChange }: { onChange: (geometry: GeoJSONPolygon) => void }) {
+  const map = useMapEvents({
+    moveend() {
+      report();
+    },
+    zoomend() {
+      report();
+    },
+  });
+  const report = () => {
+    const bounds = map.getBounds();
+    onChange(boundsGeometry({
+      south: bounds.getSouth(), west: bounds.getWest(),
+      north: bounds.getNorth(), east: bounds.getEast(),
+    }));
+  };
+  useEffect(report, [map, onChange]);
   return null;
 }
 

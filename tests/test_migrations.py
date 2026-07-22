@@ -34,4 +34,5 @@ def test_initial_migration_creates_multi_user_schema(tmp_path):
         "artifacts",
         "provenance_entries",
         "audit_logs",
+        "analysis_scenarios",
     }

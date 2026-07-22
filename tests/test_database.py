@@ -36,6 +36,7 @@ def test_service_schema_contains_multi_user_tables():
         "artifacts",
         "provenance_entries",
         "audit_logs",
+        "analysis_scenarios",
     }
 
 

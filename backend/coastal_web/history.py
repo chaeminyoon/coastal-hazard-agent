@@ -13,6 +13,7 @@ class HistoryService:
         web_root = Path(__file__).resolve().parents[2]
         self.path = Path(path or web_root / "outputs" / "history.json").resolve()
         self.conversation_path = self.path.with_name("conversations.json")
+        self.scenario_path = self.path.with_name("spatial_scenarios.json")
         self.lock = threading.Lock()
 
     def _read(self) -> list[dict]:
@@ -189,4 +190,71 @@ class HistoryService:
             if len(remaining) == len(conversations):
                 return False
             self._write_conversations(remaining)
+        return True
+
+    def _read_scenarios(self) -> list[dict]:
+        if not self.scenario_path.is_file():
+            return []
+        try:
+            value = json.loads(self.scenario_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        return value if isinstance(value, list) else []
+
+    def _write_scenarios(self, scenarios: list[dict]) -> None:
+        self.scenario_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.scenario_path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(scenarios[:200], ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(self.scenario_path)
+
+    def save_scenario(self, **payload) -> dict:
+        now = datetime.now(timezone.utc).isoformat()
+        saved = {
+            "id": uuid.uuid4().hex,
+            **payload,
+            "latest_result": None,
+            "created_at": now,
+            "updated_at": now,
+            "last_run_at": None,
+        }
+        with self.lock:
+            scenarios = self._read_scenarios()
+            scenarios.insert(0, saved)
+            self._write_scenarios(scenarios)
+        return saved
+
+    def list_scenarios(self, limit: int = 100) -> list[dict]:
+        with self.lock:
+            return self._read_scenarios()[: max(1, min(int(limit), 200))]
+
+    def get_scenario(self, scenario_id: str) -> dict | None:
+        with self.lock:
+            return next(
+                (item for item in self._read_scenarios() if item.get("id") == scenario_id),
+                None,
+            )
+
+    def update_scenario_result(self, scenario_id: str, result: dict) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        with self.lock:
+            scenarios = self._read_scenarios()
+            selected = next((item for item in scenarios if item.get("id") == scenario_id), None)
+            if selected is None:
+                return False
+            selected["latest_result"] = result
+            selected["updated_at"] = now
+            selected["last_run_at"] = now
+            self._write_scenarios(scenarios)
+        return True
+
+    def delete_scenario(self, scenario_id: str) -> bool:
+        with self.lock:
+            scenarios = self._read_scenarios()
+            remaining = [item for item in scenarios if item.get("id") != scenario_id]
+            if len(remaining) == len(scenarios):
+                return False
+            self._write_scenarios(remaining)
         return True

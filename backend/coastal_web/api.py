@@ -74,6 +74,23 @@ class SpatialExportRequest(BaseModel):
         max_length=5,
     )
     focus_names: list[str] = Field(default_factory=list, max_length=50)
+    background: Literal["satellite", "composite", "transparent"] = "transparent"
+    extent: Literal["region", "viewport", "selection"] = "region"
+    geometry: dict[str, Any] | None = None
+
+
+class SpatialSelectionRequest(BaseModel):
+    region: str = Field(min_length=2, max_length=100)
+    metric: str = Field(default="overall", min_length=1, max_length=50)
+    grades: list[Literal["1", "2", "3", "4", "5"]] = Field(
+        default_factory=list,
+        max_length=5,
+    )
+    geometry: dict[str, Any]
+
+
+class SpatialScenarioRequest(SpatialSelectionRequest):
+    name: str = Field(min_length=2, max_length=120)
 
 
 class ReportRequest(BaseModel):
@@ -277,7 +294,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
 
     def ensure_report_loaded(job_id: str, request: Request) -> None:
-        if app.state.report_dispatcher is None or app.state.report_manager.get(job_id):
+        if app.state.report_dispatcher is None:
             return
         saved = app.state.report_dispatcher.get(request.state.user["id"], job_id)
         if saved is None:
@@ -567,6 +584,9 @@ def create_app(
                 request.metric,
                 request.grades,
                 request.focus_names,
+                request.background,
+                request.extent,
+                request.geometry,
                 **owner_options,
             )
         except ValueError as error:
@@ -577,6 +597,60 @@ def create_app(
             "image_url": f"/api/spatial/exports/{image_id}",
             "download_url": f"/api/spatial/exports/{image_id}/download",
         }
+
+    def analyze_spatial_selection(request: SpatialSelectionRequest) -> dict:
+        try:
+            return app.state.spatial_service.analyze_selection(
+                request.region,
+                request.geometry,
+                request.grades,
+                request.metric,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
+
+    @app.post("/api/spatial/selections")
+    def spatial_selection(request: SpatialSelectionRequest):
+        return analyze_spatial_selection(request)
+
+    @app.get("/api/spatial/scenarios")
+    def spatial_scenarios(request: Request, limit: int = Query(default=100, ge=1, le=200)):
+        return app.state.history_service.list_scenarios(
+            limit,
+            **history_options(request),
+        )
+
+    @app.post("/api/spatial/scenarios", status_code=status.HTTP_201_CREATED)
+    def save_spatial_scenario(request: SpatialScenarioRequest, http_request: Request):
+        return app.state.history_service.save_scenario(
+            **request.model_dump(),
+            **history_options(http_request),
+        )
+
+    @app.post("/api/spatial/scenarios/{scenario_id}/run")
+    def run_spatial_scenario(scenario_id: str, request: Request):
+        options = history_options(request)
+        scenario = app.state.history_service.get_scenario(scenario_id, **options)
+        if scenario is None:
+            raise HTTPException(status_code=404, detail="공간분석 시나리오를 찾을 수 없습니다.")
+        selection = SpatialSelectionRequest(
+            region=scenario["region"],
+            metric=scenario["metric"],
+            grades=scenario["grades"],
+            geometry=scenario["geometry"],
+        )
+        result = analyze_spatial_selection(selection)
+        app.state.history_service.update_scenario_result(scenario_id, result, **options)
+        return result
+
+    @app.delete("/api/spatial/scenarios/{scenario_id}")
+    def delete_spatial_scenario(scenario_id: str, request: Request):
+        if not app.state.history_service.delete_scenario(
+            scenario_id,
+            **history_options(request),
+        ):
+            raise HTTPException(status_code=404, detail="공간분석 시나리오를 찾을 수 없습니다.")
+        return {"id": scenario_id, "deleted": True}
 
     @app.post("/api/spatial/annotations", status_code=status.HTTP_201_CREATED)
     async def spatial_annotation(

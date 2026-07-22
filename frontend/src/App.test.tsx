@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import App from "./App";
+import App, { SpatialSelectionMessage } from "./App";
 import { api } from "./api";
 
 const regions = [{ name: "부산광역시", districts: ["수영구", "해운대구"] }];
@@ -21,6 +21,38 @@ afterEach(() => {
 });
 
 describe("coastal chat workspace", () => {
+  it("shows raw-value drivers in a selected-grid chat analysis", () => {
+    render(<SpatialSelectionMessage
+      result={{
+        selection_id: "selection-1",
+        region: "부산광역시 수영구",
+        metric: { id: "overall", label: "종합 위험", group: "종합", grade_column: "위험성지수_등급" },
+        geometry: { type: "Polygon", coordinates: [[[129.1, 35.1], [129.2, 35.1], [129.1, 35.1]]] },
+        stats: { selected_count: 12, average_grade: 4.2, high_risk_count: 9, high_risk_pct: 75, grade_counts: { "5": 9 } },
+        overlaps: [],
+        feature_collection: { type: "FeatureCollection", features: [], metadata: { count: 12, truncated: false } },
+        summary: "선택 격자 12개를 분석했습니다.",
+        analysis: {
+          narrative: "강풍 원자료 평균 25.00m/s이며 지역 전체 평균은 18.33m/s입니다.",
+          drivers: [{
+            factor: "강풍", group: "위해성", unit: "m/s", selected_mean: 25,
+            region_mean: 18.33, selected_high_risk_pct: 100, region_high_risk_pct: 66.7,
+            difference_pct_point: 33.3, high_risk_range: [20, 30],
+          }],
+        },
+        report_material: { question: "선택 영역", answer: "분석", region: "부산광역시 수영구", queries: [], results: [] },
+      }}
+      materialSelected={false}
+      onToggleMaterial={vi.fn()}
+      onOpenMap={vi.fn()}
+    />);
+
+    expect(screen.getByText(/강풍 원자료 평균 25.00m\/s/)).toBeInTheDocument();
+    expect(screen.getByText("25m/s")).toBeInTheDocument();
+    expect(screen.getByText("지역 평균 18.33m/s")).toBeInTheDocument();
+    expect(screen.getByText("+33.3%p")).toBeInTheDocument();
+  });
+
   it("prompts for login after a 401 response and opens the workspace", async () => {
     const fetchMock = vi.fn((url: string) => {
       if (url === "/api/regions" && fetchMock.mock.calls.filter(([value]) => value === "/api/regions").length === 1) {
@@ -1122,6 +1154,48 @@ describe("coastal chat workspace", () => {
     expect(screen.getByText("v2")).toBeInTheDocument();
   });
 
+  it("downloads every completed report file through the local browser", async () => {
+    const downloadClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const completedJob = {
+      job_id: "job-download", status: "completed", stage: "convert", progress: 7,
+      result: { report_md_path: "report.md", report_hwpx_path: "report.hwpx" }, errors: [],
+    };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-download", status: "queued" });
+      }
+      if (url === "/api/reports/job-download") return response(completedJob);
+      if (url === "/api/reports/job-download/preview") return response({ markdown: "# 다운로드 보고서" });
+      if (url === "/api/reports/job-download/provenance") return response([]);
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await screen.findByText("다운로드 보고서");
+
+    fireEvent.click(screen.getByRole("link", { name: "Markdown" }));
+    fireEvent.click(screen.getByRole("link", { name: "HWPX" }));
+
+    expect(downloadClick).toHaveBeenCalledTimes(2);
+    expect((downloadClick.mock.instances[0] as HTMLAnchorElement).getAttribute("href"))
+      .toBe("/api/reports/job-download/download/md");
+    expect((downloadClick.mock.instances[1] as HTMLAnchorElement).getAttribute("href"))
+      .toBe("/api/reports/job-download/download/hwpx");
+    downloadClick.mockRestore();
+  });
+
   it("cancels a direct report edit without saving", async () => {
     let saveCount = 0;
     const completedJob = {
@@ -1173,6 +1247,7 @@ describe("coastal chat workspace", () => {
   });
 
   it("opens SQL and source rows when a grounded report sentence is clicked", async () => {
+    const scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
     const completedJob = {
       job_id: "job-evidence", status: "completed", stage: "convert", progress: 7,
       result: { report_md_path: "report.md" }, errors: [],
@@ -1196,6 +1271,7 @@ describe("coastal chat workspace", () => {
           region: "부산광역시 수영구",
           adm_names: ["남천2동"],
           grades: ["5"],
+          metric_id: "exposure",
         },
         queries: [{ sql: "SELECT COUNT(*) AS total_count FROM grid", row_count: 1 }],
       }, {
@@ -1216,6 +1292,7 @@ describe("coastal chat workspace", () => {
           region: "부산광역시 수영구",
           adm_names: ["남천2동"],
           grades: ["5"],
+          metric_id: "exposure",
         },
         queries: [{
           sql: "SELECT COUNT(*) AS total_count FROM grid",
@@ -1253,6 +1330,10 @@ describe("coastal chat workspace", () => {
     fireEvent.click(sentence);
 
     expect(await screen.findByRole("heading", { name: "문장 근거" })).toBeInTheDocument();
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({
+      block: "center",
+      inline: "nearest",
+    }));
     expect(screen.getByText("데이터개요.총 격자 수")).toBeInTheDocument();
     expect(screen.getByText("SELECT COUNT(*) AS total_count FROM grid")).toBeInTheDocument();
     expect(screen.getByText("FTR_IDN")).toBeInTheDocument();
@@ -1266,6 +1347,12 @@ describe("coastal chat workspace", () => {
       expect.stringContaining("grades=5"),
       expect.anything(),
     );
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("metric=exposure"),
+      expect.anything(),
+    );
+    expect(await screen.findByRole("button", { name: "사용자 영역 그리기" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장 시나리오 보기" })).toBeInTheDocument();
   });
 
   it("runs a deterministic regional comparison from the conversation", async () => {
@@ -1552,6 +1639,7 @@ describe("coastal chat workspace", () => {
 
   it("exports the current spatial map and adds it to report materials", async () => {
     const exportBodies: Array<Record<string, unknown>> = [];
+    const downloadClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       if (url === "/api/regions") return response(regions);
       if (url.startsWith("/api/spatial/layer")) return response({
@@ -1598,13 +1686,29 @@ describe("coastal chat workspace", () => {
       metric: "파랑",
       grades: ["4"],
       focus_names: [],
+      background: "composite",
+      extent: "region",
     });
 
     fireEvent.click(screen.getByRole("button", { name: "현재 지도 이미지 저장" }));
+    expect(screen.getByRole("dialog", { name: "지도 이미지 저장 옵션" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "위성영상" }));
+    fireEvent.click(screen.getByRole("radio", { name: "현재 화면" }));
+    fireEvent.click(screen.getByRole("button", { name: "옵션대로 이미지 생성" }));
     expect(await screen.findByRole("link", { name: "PNG 다운로드" })).toHaveAttribute(
       "href",
       "/api/spatial/exports/map-1/download",
     );
+    expect(exportBodies[1]).toMatchObject({
+      background: "satellite",
+      extent: "viewport",
+      geometry: { type: "Polygon" },
+    });
+    expect(downloadClick).toHaveBeenCalledOnce();
+    const localDownload = downloadClick.mock.instances[0] as HTMLAnchorElement;
+    expect(localDownload.getAttribute("href")).toBe("/api/spatial/exports/map-1/download");
+    expect(localDownload.download).toBe("부산광역시_수영구_파랑_4등급.png");
+    downloadClick.mockRestore();
   });
 
   it("does not show static grounded or select-only claims", async () => {

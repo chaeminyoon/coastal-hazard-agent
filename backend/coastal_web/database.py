@@ -70,6 +70,22 @@ conversations = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+analysis_scenarios = Table(
+    "analysis_scenarios",
+    metadata,
+    Column("id", String(32), primary_key=True),
+    Column("user_id", String(32), ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("name", String(120), nullable=False),
+    Column("region", String(100), nullable=False),
+    Column("metric", String(50), nullable=False),
+    Column("grades", JSON, nullable=False),
+    Column("geometry", JSON, nullable=False),
+    Column("latest_result", JSON),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("last_run_at", DateTime(timezone=True)),
+)
+
 messages = Table(
     "messages",
     metadata,

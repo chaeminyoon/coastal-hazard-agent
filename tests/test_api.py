@@ -158,6 +158,29 @@ class FakeSpatialService:
             "metadata": {"count": 1, "truncated": False},
         }
 
+    def analyze_selection(self, region, geometry, grades=None, metric="overall"):
+        return {
+            "selection_id": "selection-1",
+            "region": region,
+            "metric": {"id": metric, "label": "종합 위험", "grade_column": "위험성지수_등급"},
+            "geometry": geometry,
+            "stats": {
+                "selected_count": 2, "average_grade": 4.0,
+                "high_risk_count": 1, "high_risk_pct": 50.0,
+                "grade_counts": {"3": 1, "5": 1},
+            },
+            "overlaps": [],
+            "feature_collection": {"type": "FeatureCollection", "features": []},
+            "summary": "선택 영역 격자 2개 중 고위험 격자는 1개(50.0%)입니다.",
+            "report_material": {
+                "question": "사용자 선택 영역 공간 중첩 분석",
+                "answer": "선택 영역 격자 2개 중 고위험 격자는 1개(50.0%)입니다.",
+                "region": region,
+                "queries": ["GPKG ST_Intersects"],
+                "results": [{"columns": ["지표", "값", "단위"], "rows": [["격자 수", 2, "개"]]}],
+            },
+        }
+
 
 class FakeMcpAnalysisService:
     def __init__(self, asset_path=None):
@@ -187,6 +210,7 @@ class FakeHistoryService:
         self.entries = []
         self.updated = []
         self.conversations = {}
+        self.scenarios = {}
 
     def record(self, **entry):
         saved = {"id": f"history-{len(self.entries) + 1}", **entry}
@@ -223,6 +247,27 @@ class FakeHistoryService:
 
     def delete_conversation(self, conversation_id):
         return self.conversations.pop(conversation_id, None) is not None
+
+    def save_scenario(self, **payload):
+        scenario_id = f"scenario-{len(self.scenarios) + 1}"
+        saved = {"id": scenario_id, "latest_result": None, **payload}
+        self.scenarios[scenario_id] = saved
+        return saved
+
+    def list_scenarios(self, limit=100):
+        return list(self.scenarios.values())[:limit]
+
+    def get_scenario(self, scenario_id):
+        return self.scenarios.get(scenario_id)
+
+    def update_scenario_result(self, scenario_id, result):
+        if scenario_id not in self.scenarios:
+            return False
+        self.scenarios[scenario_id]["latest_result"] = result
+        return True
+
+    def delete_scenario(self, scenario_id):
+        return self.scenarios.pop(scenario_id, None) is not None
 
 
 def _client(
@@ -695,6 +740,60 @@ def test_queued_report_preview_restores_worker_result(tmp_path):
     assert preview.json()["markdown"] == "# 큐 보고서"
 
 
+def test_queued_report_preview_refreshes_stale_api_state(tmp_path):
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+    from coastal_web.services import ReportManager
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    user = auth.create_user("stale-preview-user", "preview-password")
+    report_dir = tmp_path / user["id"] / "job-1" / "reports"
+    report_dir.mkdir(parents=True)
+    report = report_dir / "report.md"
+    report.write_text("# 완료된 큐 보고서", encoding="utf-8")
+
+    class CompletedDispatcher:
+        def get(self, user_id, job_id):
+            if user_id != user["id"] or job_id != "job-1":
+                return None
+            return {
+                "job_id": job_id,
+                "user_id": user_id,
+                "status": "completed",
+                "stage": "convert",
+                "progress": 7,
+                "options": {"region": "부산광역시 수영구"},
+                "result": {"report_md_path": str(report)},
+                "errors": [],
+            }
+
+        def materials(self, job_id):
+            return []
+
+    manager = ReportManager(graph_factory=lambda: None, output_root=tmp_path, auto_start=False)
+    manager.create(
+        {"region": "부산광역시 수영구"},
+        owner_id=user["id"],
+        job_id="job-1",
+    )
+    client = _client(
+        report_manager=manager,
+        auth_service=auth,
+        report_dispatcher=CompletedDispatcher(),
+    )
+    assert client.post(
+        "/api/auth/login",
+        json={"username": "stale-preview-user", "password": "preview-password"},
+    ).status_code == 200
+
+    preview = client.get("/api/reports/job-1/preview")
+
+    assert preview.status_code == 200
+    assert preview.json()["markdown"] == "# 완료된 큐 보고서"
+
+
 @pytest.mark.skipif(API_SPEC is None, reason="API module not implemented yet")
 def test_regions_endpoint_returns_hierarchy():
     response = _client().get("/api/regions")
@@ -822,6 +921,36 @@ def test_spatial_endpoints_return_layer_metadata_and_filtered_geojson():
     assert features.json()["features"][0]["properties"]["위험성지수_등급"] == "5"
 
 
+def test_spatial_selection_and_scenario_endpoints_analyze_and_replay():
+    history = FakeHistoryService()
+    client = _client(history_service=history)
+    payload = {
+        "region": "부산광역시 수영구",
+        "metric": "overall",
+        "grades": ["4", "5"],
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [[[129.1, 35.1], [129.2, 35.1], [129.1, 35.1]]],
+        },
+    }
+
+    analyzed = client.post("/api/spatial/selections", json=payload)
+    saved = client.post(
+        "/api/spatial/scenarios",
+        json={"name": "수영구 선택영역", **payload},
+    )
+    listed = client.get("/api/spatial/scenarios")
+    replayed = client.post(f"/api/spatial/scenarios/{saved.json()['id']}/run")
+
+    assert analyzed.status_code == 200
+    assert analyzed.json()["stats"]["selected_count"] == 2
+    assert saved.status_code == 201
+    assert listed.json()[0]["name"] == "수영구 선택영역"
+    assert replayed.status_code == 200
+    assert replayed.json()["stats"]["high_risk_pct"] == 50.0
+    assert history.scenarios[saved.json()["id"]]["latest_result"]["selection_id"] == "selection-1"
+
+
 def test_spatial_features_endpoint_passes_sentence_focus_names():
     class FocusSpatialService(FakeSpatialService):
         def __init__(self):
@@ -868,12 +997,24 @@ def test_spatial_export_endpoint_creates_and_serves_a_png(tmp_path):
         def __init__(self):
             self.request = None
 
-        def export_map(self, region, metric="overall", grades=None, focus_names=None):
+        def export_map(
+            self,
+            region,
+            metric="overall",
+            grades=None,
+            focus_names=None,
+            background="transparent",
+            extent="region",
+            geometry=None,
+        ):
             self.request = {
                 "region": region,
                 "metric": metric,
                 "grades": grades,
                 "focus_names": focus_names,
+                "background": background,
+                "extent": extent,
+                "geometry": geometry,
             }
             return {
                 "image_id": "map-1",
@@ -895,6 +1036,12 @@ def test_spatial_export_endpoint_creates_and_serves_a_png(tmp_path):
         "metric": "파랑",
         "grades": ["4"],
         "focus_names": ["남천1동"],
+        "background": "satellite",
+        "extent": "viewport",
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [[[129.1, 35.1], [129.2, 35.1], [129.1, 35.1]]],
+        },
     })
     downloaded = client.get("/api/spatial/exports/map-1/download")
 
@@ -906,6 +1053,12 @@ def test_spatial_export_endpoint_creates_and_serves_a_png(tmp_path):
         "metric": "파랑",
         "grades": ["4"],
         "focus_names": ["남천1동"],
+        "background": "satellite",
+        "extent": "viewport",
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [[[129.1, 35.1], [129.2, 35.1], [129.1, 35.1]]],
+        },
     }
     assert downloaded.status_code == 200
     assert downloaded.content == b"png-image"

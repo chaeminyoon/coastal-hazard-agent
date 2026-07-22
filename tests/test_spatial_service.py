@@ -4,6 +4,7 @@ import zipfile
 from pathlib import Path
 
 import geopandas as gpd
+import pandas as pd
 from shapely.geometry import box
 
 WEB_ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +129,46 @@ def test_spatial_service_exports_the_selected_factor_map_as_png(tmp_path):
     assert exported["caption"] == "부산광역시 수영구 파랑 4등급 공간분석"
 
 
+def test_spatial_service_exports_a_transparent_selected_area(tmp_path):
+    path = tmp_path / "risk.gpkg"
+    export_root = tmp_path / "exports"
+    frame = gpd.GeoDataFrame(
+        {
+            "FTR_IDN": ["G1", "G2"],
+            "SD_NM": ["부산광역시", "부산광역시"],
+            "SGG_NM": ["수영구", "수영구"],
+            "ADM_NM": ["광안동", "남천동"],
+            "위험성지수_등급": ["5", "2"],
+        },
+        geometry=[
+            box(129.10, 35.10, 129.11, 35.11),
+            box(129.20, 35.20, 129.21, 35.21),
+        ],
+        crs="EPSG:4326",
+    )
+    frame.to_file(path, layer="risk", driver="GPKG")
+    service = SpatialService(gpkg_path=path, layer="risk", export_root=export_root)
+    geometry = {
+        "type": "Polygon",
+        "coordinates": [[
+            [129.09, 35.09], [129.12, 35.09], [129.12, 35.12],
+            [129.09, 35.12], [129.09, 35.09],
+        ]],
+    }
+
+    exported = service.export_map(
+        "부산광역시 수영구",
+        background="transparent",
+        extent="selection",
+        geometry=geometry,
+    )
+
+    assert exported["feature_count"] == 1
+    assert exported["background"] == "transparent"
+    assert exported["extent"] == "selection"
+    assert exported["caption"].endswith("선택격자 · 투명 배경")
+
+
 def test_spatial_export_is_namespaced_by_owner(tmp_path):
     path = tmp_path / "risk.gpkg"
     export_root = tmp_path / "exports"
@@ -205,3 +246,123 @@ def test_spatial_service_imports_a_zipped_shapefile_annotation(tmp_path):
 
     assert imported["feature_count"] == 1
     assert imported["suggested_label_field"] == "NAME"
+
+
+def test_spatial_service_analyzes_custom_area_and_composite_overlap(tmp_path):
+    path = tmp_path / "risk.gpkg"
+    frame = gpd.GeoDataFrame(
+        {
+            "FTR_IDN": ["G1", "G2", "G3"],
+            "SD_NM": ["부산광역시"] * 3,
+            "SGG_NM": ["수영구"] * 3,
+            "ADM_NM": ["광안동", "남천동", "민락동"],
+            "강풍_원자료": [30.0, 20.0, 5.0],
+            "강풍_등급": ["5", "4", "1"],
+            "인구_원자료": [100.0, 50.0, 10.0],
+            "인구_등급": ["5", "3", "1"],
+            "위해성지수_등급": ["4", "5", "1"],
+            "노출성지수_등급": ["2", "4", "1"],
+            "취약성지수(가중)_등급": ["5", "2", "1"],
+            "위험성지수_등급": ["5", "3", "1"],
+        },
+        geometry=[
+            box(129.10, 35.10, 129.11, 35.11),
+            box(129.12, 35.10, 129.13, 35.11),
+            box(129.20, 35.20, 129.21, 35.21),
+        ],
+        crs="EPSG:4326",
+    )
+    frame.to_file(path, layer="risk", driver="GPKG")
+    service = SpatialService(gpkg_path=path, layer="risk")
+    geometry = {
+        "type": "Polygon",
+        "coordinates": [[
+            [129.09, 35.09], [129.14, 35.09], [129.14, 35.12],
+            [129.09, 35.12], [129.09, 35.09],
+        ]],
+    }
+
+    result = service.analyze_selection(
+        "부산광역시 수영구",
+        geometry,
+        metric="overall",
+    )
+
+    assert result["stats"] == {
+        "selected_count": 2,
+        "average_grade": 4.0,
+        "high_risk_count": 1,
+        "high_risk_pct": 50.0,
+        "grade_counts": {"3": 1, "5": 1},
+    }
+    assert [item["metric_id"] for item in result["overlaps"]] == [
+        "overall", "hazard", "exposure", "sensitivity",
+    ]
+    assert result["overlaps"][1]["high_risk_count"] == 2
+    assert [
+        feature["properties"]["FTR_IDN"]
+        for feature in result["feature_collection"]["features"]
+    ] == ["G1", "G2"]
+    assert result["feature_collection"]["metadata"]["truncated"] is False
+    assert result["analysis"]["drivers"][0] == {
+        "factor": "강풍",
+        "group": "위해성",
+        "unit": "m/s",
+        "selected_mean": 25.0,
+        "region_mean": 18.33,
+        "selected_high_risk_pct": 100.0,
+        "region_high_risk_pct": 66.7,
+        "difference_pct_point": 33.3,
+        "high_risk_range": [20.0, 30.0],
+    }
+    assert "강풍 원자료 평균 25.00m/s" in result["analysis"]["narrative"]
+    assert "지역 전체 평균 18.33m/s" in result["analysis"]["narrative"]
+    assert result["report_material"]["results"][0]["columns"] == ["지표", "값", "단위"]
+
+
+def test_spatial_service_joins_selected_gpkg_ids_to_duckdb_raw_values(tmp_path):
+    path = tmp_path / "risk.gpkg"
+    parquet_path = tmp_path / "main_eval.parquet"
+    frame = gpd.GeoDataFrame(
+        {
+            "FTR_IDN": ["G1", "G2", "G3"],
+            "SD_NM": ["부산광역시"] * 3,
+            "SGG_NM": ["수영구"] * 3,
+            "ADM_NM": ["광안동", "남천동", "민락동"],
+            "강풍_등급": ["5", "4", "1"],
+            "위험성지수_등급": ["5", "3", "1"],
+        },
+        geometry=[
+            box(129.10, 35.10, 129.11, 35.11),
+            box(129.12, 35.10, 129.13, 35.11),
+            box(129.20, 35.20, 129.21, 35.21),
+        ],
+        crs="EPSG:4326",
+    )
+    frame.to_file(path, layer="risk", driver="GPKG")
+    pd.DataFrame({
+        "FTR_IDN": ["G1", "G2", "G3"],
+        "SD_NM": ["부산광역시"] * 3,
+        "SGG_NM": ["수영구"] * 3,
+        "강풍_원자료": [30.0, 20.0, 5.0],
+        "강풍_등급": ["5", "4", "1"],
+    }).to_parquet(parquet_path)
+    service = SpatialService(
+        gpkg_path=path,
+        layer="risk",
+        parquet_path=parquet_path,
+    )
+    geometry = {
+        "type": "Polygon",
+        "coordinates": [[
+            [129.09, 35.09], [129.14, 35.09], [129.14, 35.12],
+            [129.09, 35.12], [129.09, 35.09],
+        ]],
+    }
+
+    result = service.analyze_selection("부산광역시 수영구", geometry)
+
+    assert result["analysis"]["drivers"][0]["factor"] == "강풍"
+    assert result["analysis"]["drivers"][0]["selected_mean"] == 25.0
+    assert result["analysis"]["drivers"][0]["region_mean"] == 18.33
+    assert len(result["report_material"]["queries"]) == 2

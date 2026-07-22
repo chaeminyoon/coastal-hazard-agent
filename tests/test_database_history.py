@@ -110,3 +110,33 @@ def test_database_history_persists_sql_and_report_materials():
         )
     assert options["use_llm"] is True
     assert options["title"] == "보고서 작성"
+
+
+def test_database_history_saves_and_updates_user_spatial_scenarios():
+    service, first, second = _service_and_users()
+    geometry = {
+        "type": "Polygon",
+        "coordinates": [[[129.1, 35.1], [129.2, 35.1], [129.1, 35.1]]],
+    }
+
+    saved = service.save_scenario(
+        user_id=first["id"],
+        name="수영구 고위험 선택영역",
+        region="부산광역시 수영구",
+        metric="overall",
+        grades=["4", "5"],
+        geometry=geometry,
+    )
+    service.update_scenario_result(
+        saved["id"],
+        {"stats": {"selected_count": 12}},
+        user_id=first["id"],
+    )
+
+    assert service.list_scenarios(user_id=second["id"]) == []
+    scenarios = service.list_scenarios(user_id=first["id"])
+    assert scenarios[0]["name"] == "수영구 고위험 선택영역"
+    assert scenarios[0]["grades"] == ["4", "5"]
+    assert scenarios[0]["latest_result"]["stats"]["selected_count"] == 12
+    assert service.delete_scenario(saved["id"], user_id=second["id"]) is False
+    assert service.delete_scenario(saved["id"], user_id=first["id"]) is True

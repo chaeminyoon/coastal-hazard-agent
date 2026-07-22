@@ -8,7 +8,7 @@ from sqlalchemy.engine import Engine
 
 from .database import analysis_runs, report_jobs, sql_executions
 from .database import report_materials as report_material_records
-from .repositories import ConversationRepository
+from .repositories import ConversationRepository, ScenarioRepository
 
 
 def _now() -> datetime:
@@ -29,6 +29,7 @@ class DatabaseHistoryService:
     def __init__(self, engine: Engine):
         self.engine = engine
         self.conversations = ConversationRepository(engine)
+        self.scenarios = ScenarioRepository(engine)
 
     def record(
         self,
@@ -249,3 +250,18 @@ class DatabaseHistoryService:
 
     def delete_conversation(self, conversation_id: str, *, user_id: str) -> bool:
         return self.conversations.delete(user_id, conversation_id)
+
+    def save_scenario(self, *, user_id: str, **payload) -> dict:
+        return self.scenarios.save(user_id, **payload)
+
+    def list_scenarios(self, limit: int = 100, *, user_id: str) -> list[dict]:
+        return self.scenarios.list(user_id, limit)
+
+    def get_scenario(self, scenario_id: str, *, user_id: str) -> dict | None:
+        return self.scenarios.get(user_id, scenario_id)
+
+    def update_scenario_result(self, scenario_id: str, result: dict, *, user_id: str) -> bool:
+        return self.scenarios.update_result(user_id, scenario_id, result)
+
+    def delete_scenario(self, scenario_id: str, *, user_id: str) -> bool:
+        return self.scenarios.delete(user_id, scenario_id)

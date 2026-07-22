@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.engine import Engine
 
-from .database import audit_logs, conversations, report_jobs, report_materials, users
+from .database import analysis_scenarios, audit_logs, conversations, report_jobs, report_materials, users
 from .database import messages as message_records
 
 
@@ -255,6 +255,91 @@ class ConversationRepository:
                 )
             )
         return result.rowcount > 0
+
+
+class ScenarioRepository:
+    def __init__(self, engine: Engine):
+        self.engine = engine
+
+    @staticmethod
+    def _serialize(row) -> dict:
+        return {
+            **dict(row),
+            "created_at": _iso(row["created_at"]),
+            "updated_at": _iso(row["updated_at"]),
+            "last_run_at": _iso(row["last_run_at"]),
+        }
+
+    def save(
+        self,
+        user_id: str,
+        *,
+        name: str,
+        region: str,
+        metric: str,
+        grades: list[str],
+        geometry: dict,
+    ) -> dict:
+        now = _now()
+        record = {
+            "id": uuid.uuid4().hex,
+            "user_id": user_id,
+            "name": name[:120],
+            "region": region,
+            "metric": metric,
+            "grades": grades,
+            "geometry": geometry,
+            "latest_result": None,
+            "created_at": now,
+            "updated_at": now,
+            "last_run_at": None,
+        }
+        with self.engine.begin() as connection:
+            connection.execute(insert(analysis_scenarios).values(record))
+        return self._serialize(record)
+
+    def list(self, user_id: str, limit: int = 100) -> list[dict]:
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(analysis_scenarios)
+                .where(analysis_scenarios.c.user_id == user_id)
+                .order_by(analysis_scenarios.c.updated_at.desc())
+                .limit(max(1, min(int(limit), 200)))
+            ).mappings().all()
+        return [self._serialize(row) for row in rows]
+
+    def get(self, user_id: str, scenario_id: str) -> dict | None:
+        with self.engine.connect() as connection:
+            row = connection.execute(
+                select(analysis_scenarios).where(
+                    analysis_scenarios.c.id == scenario_id,
+                    analysis_scenarios.c.user_id == user_id,
+                )
+            ).mappings().first()
+        return self._serialize(row) if row else None
+
+    def update_result(self, user_id: str, scenario_id: str, result: dict) -> bool:
+        now = _now()
+        with self.engine.begin() as connection:
+            updated = connection.execute(
+                update(analysis_scenarios)
+                .where(
+                    analysis_scenarios.c.id == scenario_id,
+                    analysis_scenarios.c.user_id == user_id,
+                )
+                .values(latest_result=result, updated_at=now, last_run_at=now)
+            )
+        return updated.rowcount > 0
+
+    def delete(self, user_id: str, scenario_id: str) -> bool:
+        with self.engine.begin() as connection:
+            deleted = connection.execute(
+                delete(analysis_scenarios).where(
+                    analysis_scenarios.c.id == scenario_id,
+                    analysis_scenarios.c.user_id == user_id,
+                )
+            )
+        return deleted.rowcount > 0
 
 
 class ReportJobRepository:

@@ -46,12 +46,51 @@ SPATIAL_FACTOR_GROUPS = {
     ],
 }
 
-SPATIAL_GRADE_METRICS = [{
-    "id": "overall",
-    "label": "종합 위험",
-    "group": "종합",
-    "grade_column": "위험성지수_등급",
-}]
+SPATIAL_FACTOR_UNITS = {
+    "강우": "mm/h", "강풍": "m/s", "파랑": "m", "해일": "m",
+    "해수면 상승": "mm/yr", "인구": "명", "건물": "m²", "도로": "m²",
+    "양식장": "m²", "농경지": "m²", "산업단지·발전시설·공항": "m²",
+    "어항·항만": "m²", "시설재배": "m²", "고령인구": "명",
+    "침수면적": "m²", "지하·반지하": "m²", "문화재": "m²",
+    "위험시설물": "등급(범주형)", "급경사지": "등급(범주형)",
+    "침식지역": "등급(범주형)", "대피소": "인구 1명당 수용인원(명)",
+    "재난재해관리기금": "인구 1명당 관리기금액(원)",
+    "공무원수": "인구 1만 명당 공무원 수(명)",
+    "지역자율방재단": "인구 1만 명당 방재단 수(명)", "시민안전보험": "원",
+}
+
+SPATIAL_GRADE_METRICS = [
+    {
+        "id": "overall",
+        "label": "종합 위험",
+        "group": "종합",
+        "grade_column": "위험성지수_등급",
+    },
+    {
+        "id": "hazard",
+        "label": "위해성",
+        "group": "복합지수",
+        "grade_column": "위해성지수_등급",
+    },
+    {
+        "id": "exposure",
+        "label": "노출성",
+        "group": "복합지수",
+        "grade_column": "노출성지수_등급",
+    },
+    {
+        "id": "sensitivity",
+        "label": "취약성(민감도)",
+        "group": "복합지수",
+        "grade_column": "취약성지수(가중)_등급",
+    },
+    {
+        "id": "reduction",
+        "label": "취약성(저감능력)",
+        "group": "복합지수",
+        "grade_column": "취약성지수(저감)_등급",
+    },
+]
 for _group, _factors in SPATIAL_FACTOR_GROUPS.items():
     SPATIAL_GRADE_METRICS.extend({
         "id": factor,
@@ -99,9 +138,11 @@ class SpatialService:
         self,
         gpkg_path: Path | str | None = None,
         layer: str | None = None,
+        parquet_path: Path | str | None = None,
         export_root: Path | str | None = None,
         annotation_root: Path | str | None = None,
     ):
+        use_default_source = gpkg_path is None
         if gpkg_path is None or layer is None:
             source = agent_root() / "src"
             if str(source) not in sys.path:
@@ -110,10 +151,54 @@ class SpatialService:
 
             gpkg_path = gpkg_path or config.GPKG_PATH
             layer = layer or config.GPKG_LAYER
+            if parquet_path is None and use_default_source:
+                parquet_path = config.PARQUET_CACHE
         self.gpkg_path = Path(gpkg_path)
         self.layer = layer
+        self.parquet_path = Path(parquet_path) if parquet_path else None
         self.export_root = Path(export_root or SPATIAL_EXPORT_ROOT)
         self.annotation_root = Path(annotation_root or SPATIAL_ANNOTATION_ROOT)
+
+    def _attach_raw_factor_data(self, frame):
+        """GPKG의 격자 ID에 DuckDB 원자료를 결합한다."""
+        raw_columns = [
+            f"{factor}_원자료"
+            for factors in SPATIAL_FACTOR_GROUPS.values()
+            for factor in factors
+        ]
+        if any(column in frame for column in raw_columns) or not self.parquet_path:
+            return frame
+
+        QueryEngine, _, _ = _load_agent_modules()
+        engine = QueryEngine(self.parquet_path)
+        try:
+            available = {row[0] for row in engine.con.execute("DESCRIBE grid").fetchall()}
+            selected_columns = [column for column in raw_columns if column in available]
+            if "FTR_IDN" not in available or not selected_columns:
+                return frame
+            quoted = ", ".join(f'"{column}"' for column in selected_columns)
+            parts = self._where_region_values(frame)
+            sql = f'SELECT "FTR_IDN", {quoted} FROM grid WHERE "SD_NM" = ?'
+            params = [parts[0]]
+            if len(parts) > 1:
+                sql += ' AND "SGG_NM" = ?'
+                params.append(parts[1])
+            raw = engine.con.execute(sql, params).fetchdf()
+        finally:
+            engine.con.close()
+        if raw.empty:
+            return frame
+        joined = frame.copy()
+        joined["FTR_IDN"] = joined["FTR_IDN"].astype(str)
+        raw["FTR_IDN"] = raw["FTR_IDN"].astype(str)
+        return joined.merge(raw, on="FTR_IDN", how="left")
+
+    @staticmethod
+    def _where_region_values(frame) -> list[str]:
+        values = [str(frame["SD_NM"].dropna().iloc[0])]
+        if "SGG_NM" in frame and not frame["SGG_NM"].dropna().empty:
+            values.append(str(frame["SGG_NM"].dropna().iloc[0]))
+        return values
 
     @staticmethod
     def _quote(value: str) -> str:
@@ -224,16 +309,206 @@ class SpatialService:
         }
         return collection
 
+    def analyze_selection(
+        self,
+        region: str,
+        geometry: dict,
+        grades: list[str] | None = None,
+        metric: str = "overall",
+    ) -> dict:
+        import geopandas as gpd
+        import pandas as pd
+        import pyogrio
+        from shapely.geometry import shape
+
+        selected_metric = self._metric(metric)
+        try:
+            selected_geometry = shape(geometry)
+        except Exception as error:
+            raise ValueError("선택 영역 GeoJSON이 올바르지 않습니다.") from error
+        if selected_geometry.geom_type not in {"Polygon", "MultiPolygon"} or selected_geometry.is_empty:
+            raise ValueError("선택 영역은 Polygon 또는 MultiPolygon이어야 합니다.")
+
+        fields = set(pyogrio.read_info(self.gpkg_path, layer=self.layer)["fields"])
+        analysis_columns = list(self._columns(metric))
+        for factors in SPATIAL_FACTOR_GROUPS.values():
+            for factor in factors:
+                for column in (f"{factor}_원자료", f"{factor}_등급"):
+                    if column in fields and column not in analysis_columns:
+                        analysis_columns.append(column)
+        frame = pyogrio.read_dataframe(
+            self.gpkg_path,
+            layer=self.layer,
+            columns=analysis_columns,
+            where=self._where(region),
+        )
+        frame = self._attach_raw_factor_data(frame)
+        if frame.crs is None:
+            raise ValueError("공간 레이어 좌표계가 없습니다.")
+        projected_selection = gpd.GeoSeries([selected_geometry], crs="EPSG:4326").to_crs(frame.crs).iloc[0]
+        selected = frame.loc[frame.geometry.intersects(projected_selection)].copy()
+        safe_grades = [grade for grade in (grades or []) if grade in {"1", "2", "3", "4", "5"}]
+        grade_column = selected_metric["grade_column"]
+        if safe_grades and grade_column in selected:
+            selected = selected.loc[selected[grade_column].astype(str).isin(safe_grades)].copy()
+
+        grade_values = selected[grade_column].dropna().astype(str) if grade_column in selected else []
+        numeric_grades = [int(value) for value in grade_values if value in {"1", "2", "3", "4", "5"}]
+        grade_counts = {
+            grade: numeric_grades.count(int(grade))
+            for grade in ["1", "2", "3", "4", "5"]
+            if numeric_grades.count(int(grade))
+        }
+        high_risk_count = sum(value >= 4 for value in numeric_grades)
+        selected_count = len(selected)
+        stats = {
+            "selected_count": selected_count,
+            "average_grade": round(sum(numeric_grades) / len(numeric_grades), 2) if numeric_grades else None,
+            "high_risk_count": high_risk_count,
+            "high_risk_pct": round(high_risk_count * 100 / len(numeric_grades), 1) if numeric_grades else 0.0,
+            "grade_counts": grade_counts,
+        }
+
+        overlaps = []
+        for candidate in self.GRADE_METRICS:
+            if candidate["group"] not in {"종합", "복합지수"}:
+                continue
+            column = candidate["grade_column"]
+            if column not in selected:
+                continue
+            values = selected[column].dropna().astype(str)
+            high_count = int(values.isin(["4", "5"]).sum())
+            overlaps.append({
+                "metric_id": candidate["id"],
+                "label": candidate["label"],
+                "high_risk_count": high_count,
+                "high_risk_pct": round(high_count * 100 / len(values), 1) if len(values) else 0.0,
+            })
+
+        drivers = []
+        for group, factors in SPATIAL_FACTOR_GROUPS.items():
+            for factor in factors:
+                raw_column = f"{factor}_원자료"
+                factor_grade_column = f"{factor}_등급"
+                if raw_column not in frame or factor_grade_column not in frame:
+                    continue
+                selected_raw = pd.to_numeric(selected[raw_column], errors="coerce").dropna()
+                region_raw = pd.to_numeric(frame[raw_column], errors="coerce").dropna()
+                if selected_raw.empty or region_raw.empty:
+                    continue
+                selected_factor_grades = selected[factor_grade_column].dropna().astype(str)
+                region_factor_grades = frame[factor_grade_column].dropna().astype(str)
+                selected_high_pct = round(
+                    selected_factor_grades.isin(["4", "5"]).mean() * 100, 1,
+                ) if len(selected_factor_grades) else 0.0
+                region_high_pct = round(
+                    region_factor_grades.isin(["4", "5"]).mean() * 100, 1,
+                ) if len(region_factor_grades) else 0.0
+                high_mask = frame[factor_grade_column].astype(str).isin(["4", "5"])
+                high_raw = pd.to_numeric(frame.loc[high_mask, raw_column], errors="coerce").dropna()
+                drivers.append({
+                    "factor": factor,
+                    "group": group,
+                    "unit": SPATIAL_FACTOR_UNITS.get(factor, "단위 미기재"),
+                    "selected_mean": round(float(selected_raw.mean()), 2),
+                    "region_mean": round(float(region_raw.mean()), 2),
+                    "selected_high_risk_pct": selected_high_pct,
+                    "region_high_risk_pct": region_high_pct,
+                    "difference_pct_point": round(selected_high_pct - region_high_pct, 1),
+                    "high_risk_range": [
+                        round(float(high_raw.min()), 2), round(float(high_raw.max()), 2),
+                    ] if not high_raw.empty else None,
+                })
+        drivers.sort(key=lambda item: (-item["difference_pct_point"], item["factor"]))
+        drivers = drivers[:5]
+
+        display_limit = 5000
+        display_selected = selected.iloc[:display_limit]
+        collection = json.loads(display_selected.to_crs(4326).to_json(drop_id=True, na="null"))
+        selection_id = uuid.uuid4().hex[:12]
+        collection["metadata"] = {
+            "count": selected_count,
+            "truncated": selected_count > display_limit,
+            "source_crs": str(frame.crs),
+            "display_crs": "EPSG:4326",
+            "selection_id": selection_id,
+            "metric": selected_metric,
+        }
+        average_text = f"평균 등급은 {stats['average_grade']:.2f}등급이며, " if stats["average_grade"] is not None else ""
+        summary = (
+            f"선택 영역은 실제 GPKG 격자 {selected_count:,}개와 교차합니다. "
+            f"{average_text}4·5등급은 {high_risk_count:,}개({stats['high_risk_pct']:.1f}%)입니다."
+        )
+        driver_sentences = []
+        for driver in drivers[:3]:
+            unit = driver["unit"]
+            sentence = (
+                f"{driver['factor']} 원자료 평균 {driver['selected_mean']:.2f}{unit}"
+                f"(지역 전체 평균 {driver['region_mean']:.2f}{unit})이며, "
+                f"4·5등급 비율은 지역보다 {driver['difference_pct_point']:.1f}%p 높습니다"
+            )
+            if driver["high_risk_range"]:
+                low, high = driver["high_risk_range"]
+                sentence += f". 실제 4·5등급 원자료 범위는 {low:.2f}~{high:.2f}{unit}입니다"
+            driver_sentences.append(sentence + ".")
+        analysis_narrative = " ".join(driver_sentences) or "비교 가능한 요인 원자료가 없습니다."
+        result_rows = [
+            ["교차 격자", selected_count, "개"],
+            ["평균 등급", stats["average_grade"], "등급"],
+            ["4·5등급 격자", high_risk_count, "개"],
+            ["4·5등급 비율", stats["high_risk_pct"], "%"],
+        ]
+        driver_rows = [[
+            item["factor"], item["group"], item["selected_mean"], item["region_mean"],
+            item["unit"], item["selected_high_risk_pct"], item["region_high_risk_pct"],
+            item["difference_pct_point"],
+        ] for item in drivers]
+        return {
+            "selection_id": selection_id,
+            "region": region,
+            "metric": selected_metric,
+            "geometry": geometry,
+            "stats": stats,
+            "overlaps": overlaps,
+            "feature_collection": collection,
+            "summary": summary,
+            "analysis": {"narrative": analysis_narrative, "drivers": drivers},
+            "report_material": {
+                "question": f"{region} 사용자 선택 영역 공간 중첩 분석",
+                "answer": f"{summary} {analysis_narrative}",
+                "region": region,
+                "queries": [
+                    f"GPKG 공간교차 · {self.layer} · {selected_metric['grade_column']}",
+                    "DuckDB 원자료 격자 ID 결합 · 선택 격자와 지역 전체 요인 비교",
+                ],
+                "results": [
+                    {"columns": ["지표", "값", "단위"], "rows": result_rows},
+                    {
+                        "columns": [
+                            "요인", "분류", "선택 평균", "지역 평균", "단위",
+                            "선택 4·5등급(%)", "지역 4·5등급(%)", "차이(%p)",
+                        ],
+                        "rows": driver_rows,
+                    },
+                ],
+            },
+        }
+
     def export_map(
         self,
         region: str,
         metric: str = "overall",
         grades: list[str] | None = None,
         focus_names: list[str] | None = None,
+        background: str = "transparent",
+        extent: str = "region",
+        geometry: dict | None = None,
         owner_id: str | None = None,
     ) -> dict:
         import matplotlib
+        import geopandas as gpd
         import pyogrio
+        from shapely.geometry import shape
 
         matplotlib.use("Agg")
         from matplotlib import pyplot as plt
@@ -241,6 +516,10 @@ class SpatialService:
         from matplotlib.patches import Patch
 
         selected_metric = self._metric(metric)
+        if background not in {"satellite", "composite", "transparent"}:
+            raise ValueError(f"지원하지 않는 배경지도입니다: {background}")
+        if extent not in {"region", "viewport", "selection"}:
+            raise ValueError(f"지원하지 않는 내보내기 범위입니다: {extent}")
         grade_column = selected_metric["grade_column"]
         base = pyogrio.read_dataframe(
             self.gpkg_path,
@@ -254,6 +533,18 @@ class SpatialService:
             columns=[grade_column],
             where=self._where(region, grades, focus_names, metric),
         )
+        if extent != "region":
+            if not geometry:
+                raise ValueError("특정부분 또는 선택격자를 저장하려면 지도 범위가 필요합니다.")
+            try:
+                area = shape(geometry)
+            except Exception as error:
+                raise ValueError("내보내기 범위 GeoJSON이 올바르지 않습니다.") from error
+            if area.geom_type not in {"Polygon", "MultiPolygon"} or area.is_empty:
+                raise ValueError("내보내기 범위는 Polygon 또는 MultiPolygon이어야 합니다.")
+            projected = gpd.GeoSeries([area], crs="EPSG:4326").to_crs(base.crs).iloc[0]
+            base = base.loc[base.geometry.intersects(projected)].copy()
+            selected = selected.loc[selected.geometry.intersects(projected)].copy()
 
         export_root = self.export_root
         if owner_id:
@@ -263,6 +554,10 @@ class SpatialService:
         export_root.mkdir(parents=True, exist_ok=True)
         grade_label = "·".join(grades) + "등급" if grades else "전체 등급"
         caption = f"{region} {selected_metric['label']} {grade_label} 공간분석"
+        extent_labels = {"region": "전체", "viewport": "특정부분", "selection": "선택격자"}
+        background_labels = {"satellite": "위성", "composite": "종합지도", "transparent": "투명"}
+        if extent != "region" or background != "transparent":
+            caption += f" · {extent_labels[extent]} · {background_labels[background]} 배경"
         slug = re.sub(r"[^\w가-힣-]+", "_", caption).strip("_")[:90]
         image_id = f"{slug}_{uuid.uuid4().hex[:8]}"
         image_path = export_root / f"{image_id}.png"
@@ -276,14 +571,38 @@ class SpatialService:
         ) if path.is_file()), None)
         font = FontProperties(fname=font_path) if font_path else FontProperties()
         colors = {"1": "#22a06b", "2": "#86b94c", "3": "#f3c84b", "4": "#f48a42", "5": "#df4054"}
+        transparent = background == "transparent"
         figure, axis = plt.subplots(figsize=(10, 7), dpi=180)
+        if transparent:
+            figure.patch.set_alpha(0)
+            axis.patch.set_alpha(0)
+        plot_base = base.to_crs(3857) if background != "transparent" and not base.empty else base
+        plot_selected = selected.to_crs(3857) if background != "transparent" and not selected.empty else selected
         if not base.empty:
-            base.plot(ax=axis, color="#e8eef4", edgecolor="#c3d0dc", linewidth=0.15)
+            plot_base.plot(
+                ax=axis,
+                color="none" if background != "transparent" else "#e8eef4",
+                edgecolor="#ffffff" if background == "satellite" else "#c3d0dc",
+                linewidth=0.2,
+            )
         if not selected.empty:
             selected_colors = (
                 selected[grade_column].fillna("").astype(str).map(colors).fillna("#9aa8b8")
             )
-            selected.plot(ax=axis, color=selected_colors, edgecolor="#ffffff", linewidth=0.3)
+            plot_selected.plot(ax=axis, color=selected_colors, edgecolor="#ffffff", linewidth=0.3, alpha=0.88)
+        if background != "transparent" and not plot_base.empty:
+            try:
+                import contextily as ctx
+
+                source = (
+                    ctx.providers.Esri.WorldImagery
+                    if background == "satellite"
+                    else ctx.providers.OpenStreetMap.Mapnik
+                )
+                ctx.add_basemap(axis, source=source, crs="EPSG:3857", attribution=False)
+            except Exception as error:
+                plt.close(figure)
+                raise ValueError(f"배경지도 타일을 불러오지 못했습니다: {error}") from error
         axis.set_title(caption, fontproperties=font, fontsize=17, fontweight="bold", pad=18)
         axis.text(
             0,
@@ -306,7 +625,12 @@ class SpatialService:
             title_fontproperties=font,
         )
         figure.tight_layout()
-        figure.savefig(image_path, facecolor="white", bbox_inches="tight")
+        figure.savefig(
+            image_path,
+            facecolor="none" if transparent else "white",
+            transparent=transparent,
+            bbox_inches="tight",
+        )
         plt.close(figure)
         return {
             "image_id": image_id,
@@ -316,6 +640,8 @@ class SpatialService:
             "metric": selected_metric["label"],
             "grades": list(grades or []),
             "feature_count": int(len(selected)),
+            "background": background,
+            "extent": extent,
         }
 
     def export_asset(self, image_id: str, owner_id: str | None = None) -> Path | None:
@@ -873,6 +1199,7 @@ class ReportManager:
             "grade_stack": "지역별 위험성 등급 구성",
             "region_ranking": "지역별 고위험 격자 비율 상위",
             "factor_lift": "고위험 지역 요인 집중도",
+            "factor_grid_map": "주요 요인별 격자 등급 분포",
         }
         figures = record["result"].get("figures") or {}
         images = {
@@ -1304,8 +1631,8 @@ class ReportManager:
             "ADM_NM",
             "위해성지수_등급",
             "노출성지수_등급",
-            "취약성지수_가중_등급",
-            "취약성지수_등가중_등급",
+            "취약성지수(가중)_등급",
+            "취약성지수(저감)_등급",
             "위험성지수_등급",
         ]
         for field in semantic_fields:
@@ -1323,16 +1650,45 @@ class ReportManager:
                 for segment in str(item.get("path", "")).split(".")
                 if re.fullmatch(r"[가-힣0-9·]+(?:동|읍|면)", segment)
             )
-        names.extend(re.findall(r"(?<![가-힣0-9])([가-힣0-9·]+(?:동|읍|면))", sentence))
 
         grades = []
         for start, end in re.findall(r"([1-5])\s*[·~～-]\s*([1-5])\s*등급", sentence):
             grades.extend([start, end])
         grades.extend(re.findall(r"([1-5])\s*등급", sentence))
+        evidence_text = " ".join([
+            sentence,
+            *(str(item.get("path", "")) for item in stats_matches),
+        ])
+        metric_id = "overall"
+        metric_aliases = [
+            ("reduction", ("취약성(저감능력)", "취약성지수(저감)", "저감능력")),
+            ("sensitivity", ("취약성(민감도)", "취약성지수(가중)", "민감도")),
+            ("exposure", ("노출성지수", "노출성")),
+            ("hazard", ("위해성지수", "위해성")),
+        ]
+        factor_metrics = sorted(
+            (
+                (metric["id"], metric["label"])
+                for metric in SPATIAL_GRADE_METRICS
+                if metric["group"] not in {"종합", "복합지수"}
+            ),
+            key=lambda item: len(item[1]),
+            reverse=True,
+        )
+        for candidate_id, label in factor_metrics:
+            if label in evidence_text:
+                metric_id = candidate_id
+                break
+        else:
+            for candidate_id, aliases in metric_aliases:
+                if any(alias in evidence_text for alias in aliases):
+                    metric_id = candidate_id
+                    break
         return {
             "region": region,
             "adm_names": list(dict.fromkeys(names)),
             "grades": sorted(set(grades)),
+            "metric_id": metric_id,
         }
 
     def provenance(self, job_id: str, evidence_id: str | None = None):

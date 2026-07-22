@@ -17,9 +17,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MPLCONFIGDIR=/tmp/matplotlib
 
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y fonts-noto-cjk libgomp1 \
+    && apt-get install --no-install-recommends -y fontconfig fonts-noto-cjk libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 coastal
+
+RUN mkdir -p /usr/local/share/fonts/truetype/pretendard-gov \
+    && python -c "from urllib.request import urlretrieve; urlretrieve('https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/packages/pretendard-gov/dist/public/static/PretendardGOV-Regular.otf', '/usr/local/share/fonts/truetype/pretendard-gov/PretendardGOV-Regular.otf')" \
+    && echo "3a3f8ee05092d07b25c4c0b4801f78dbac8d1f9362e4610b97033d4128e48310  /usr/local/share/fonts/truetype/pretendard-gov/PretendardGOV-Regular.otf" | sha256sum -c - \
+    && python -c "from urllib.request import urlretrieve; urlretrieve('https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/packages/pretendard-gov/dist/public/static/PretendardGOV-Bold.otf', '/usr/local/share/fonts/truetype/pretendard-gov/PretendardGOV-Bold.otf')" \
+    && echo "deeff873beb2e32ccb3378d08f5d37687e0367df092e0be748f586634cfa4495  /usr/local/share/fonts/truetype/pretendard-gov/PretendardGOV-Bold.otf" | sha256sum -c - \
+    && fc-cache -f
 
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 

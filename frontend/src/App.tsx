@@ -1,5 +1,6 @@
-import { CSSProperties, FormEvent, isValidElement, KeyboardEvent, lazy, MouseEvent as ReactMouseEvent, ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, FormEvent, isValidElement, KeyboardEvent, lazy, MouseEvent as ReactMouseEvent, ReactNode, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import { downloadInBrowser } from "./download";
 import {
   ArrowDownToLine,
   ArrowUp,
@@ -45,6 +46,7 @@ import {
   ReportJob,
   ReportMaterial,
   ProvenanceEntry,
+  SpatialSelectionAnalysis,
 } from "./api";
 import {
   conversationTitle,
@@ -86,10 +88,11 @@ const STARTERS = [
 type ChatMessage = {
   id: string;
   role: "user" | "assistant";
-  kind: "text" | "loading" | "query" | "comparison" | "report" | "error";
+  kind: "text" | "loading" | "query" | "comparison" | "spatial" | "report" | "error";
   text?: string;
   query?: QueryResult;
   comparison?: ComparisonResult;
+  spatial?: SpatialSelectionAnalysis;
   report?: ReportJob;
   preview?: string;
   provenance?: ProvenanceEntry[];
@@ -192,6 +195,7 @@ function App() {
   const [spatialContext, setSpatialContext] = useState("");
   const [spatialGrades, setSpatialGrades] = useState<string[]>([]);
   const [spatialFocusNames, setSpatialFocusNames] = useState<string[]>([]);
+  const [spatialMetric, setSpatialMetric] = useState("overall");
   const [analysisContext, setAnalysisContext] = useState<AnalysisContext>({
     region: null,
     grades: [],
@@ -278,11 +282,13 @@ function App() {
     context = "",
     grades: string[] = [],
     focusNames: string[] = [],
+    metricId = "overall",
   ) => {
     setSpatialRegion(targetRegion);
     setSpatialContext(context);
     setSpatialGrades(grades);
     setSpatialFocusNames(focusNames);
+    setSpatialMetric(metricId);
     setSpatialOpen(true);
   };
 
@@ -474,7 +480,7 @@ function App() {
   };
 
   const toggleMaterial = (message: ChatMessage) => {
-    if (!message.query && !message.comparison) return;
+    if (!message.query && !message.comparison && !message.spatial) return;
     setMaterials((current) => {
       if (current.some((item) => item.source_id === message.id)) {
         return current.filter((item) => item.source_id !== message.id);
@@ -487,6 +493,12 @@ function App() {
           region: message.comparison.regions.join(" ↔ "),
           queries: message.comparison.queries,
           results: message.comparison.results,
+        }];
+      }
+      if (message.spatial) {
+        return [...current, {
+          source_id: message.id,
+          ...message.spatial.report_material,
         }];
       }
       return [...current, {
@@ -504,6 +516,21 @@ function App() {
     setMaterials((current) => [
       ...current.filter((item) => item.source_id !== material.source_id),
       material,
+    ]);
+  };
+
+  const shareSpatialSelection = (analysis: SpatialSelectionAnalysis) => {
+    const id = `selection:${analysis.selection_id}`;
+    setMessages((current) => [
+      ...current.filter((message) => message.id !== id),
+      {
+        id,
+        role: "assistant",
+        kind: "spatial",
+        text: "사용자 지정 영역 통계와 공간 중첩 분석",
+        spatial: analysis,
+        region: analysis.region,
+      },
     ]);
   };
 
@@ -893,6 +920,7 @@ function App() {
             context={spatialContext}
             focusGrades={spatialGrades}
             focusNames={spatialFocusNames}
+            focusMetric={spatialMetric}
             reportMaterialIds={materials.map((item) => item.source_id)}
             onClose={() => {
               setSpatialOpen(false);
@@ -900,6 +928,7 @@ function App() {
               setSpatialFocusNames([]);
             }}
             onAsk={(question) => setInput(question)}
+            onShareSelection={shareSpatialSelection}
             onAddReportMaterial={addSpatialMaterial}
             onRemoveReportMaterial={removeSpatialMaterial}
           />
@@ -1185,7 +1214,13 @@ function ChatTurn({
   region: string | null;
   materialSelected: boolean;
   onToggleMaterial: () => void;
-  onOpenMap: (region: string | null, context?: string, grades?: string[], focusNames?: string[]) => void;
+  onOpenMap: (
+    region: string | null,
+    context?: string,
+    grades?: string[],
+    focusNames?: string[],
+    metricId?: string,
+  ) => void;
   onSaveReport: (markdown: string) => Promise<void>;
   onCancelReport: () => Promise<void>;
   onRetryReport: () => Promise<void>;
@@ -1208,6 +1243,12 @@ function ChatTurn({
         onToggleMaterial={onToggleMaterial}
         onOpenMap={onOpenMap}
       />}
+      {message.kind === "spatial" && message.spatial && <SpatialSelectionMessage
+        result={message.spatial}
+        materialSelected={materialSelected}
+        onToggleMaterial={onToggleMaterial}
+        onOpenMap={onOpenMap}
+      />}
       {message.kind === "report" && message.report && (
         <ReportMessage
           job={message.report}
@@ -1226,6 +1267,49 @@ function ChatTurn({
 
 function LoadingMessage({ text }: { text: string }) {
   return <div className="thinking"><span><i /><i /><i /></span><p>{text}</p></div>;
+}
+
+export function SpatialSelectionMessage({
+  result,
+  materialSelected,
+  onToggleMaterial,
+  onOpenMap,
+}: {
+  result: SpatialSelectionAnalysis;
+  materialSelected: boolean;
+  onToggleMaterial: () => void;
+  onOpenMap: (region: string | null, context?: string, grades?: string[], focusNames?: string[], metricId?: string) => void;
+}) {
+  return <div className="spatial-selection-message">
+    <div className="grounding-line"><Check size={14} /> GPKG 공간 교차 결과</div>
+    <h3>사용자 지정 영역 분석</h3>
+    <p>{result.summary}</p>
+    {result.analysis?.narrative && <p className="selection-analysis-copy">{result.analysis.narrative}</p>}
+    <div className="spatial-selection-stats">
+      <div><span>선택 격자</span><strong>{result.stats.selected_count.toLocaleString()}개</strong></div>
+      <div><span>평균 등급</span><strong>{result.stats.average_grade ?? "-"}</strong></div>
+      <div><span>4·5등급</span><strong>{result.stats.high_risk_count.toLocaleString()}개 · {result.stats.high_risk_pct}%</strong></div>
+    </div>
+    {result.overlaps.length > 0 && <div className="spatial-selection-overlaps">
+      {result.overlaps.slice(0, 5).map((item) => <span key={item.metric_id}>{item.label} <b>{item.high_risk_pct}%</b></span>)}
+    </div>}
+    {result.analysis?.drivers.length > 0 && <div className="selection-driver-table">
+      <div><span>주요 원인</span><span>선택 평균</span><span>비교 기준</span><span>격차</span></div>
+      {result.analysis.drivers.map((driver) => <div key={driver.factor}>
+        <strong>{driver.factor}<small>{driver.group}</small></strong>
+        <b>{driver.selected_mean}{driver.unit}</b>
+        <span>지역 평균 {driver.region_mean}{driver.unit}</span>
+        <em>{driver.difference_pct_point >= 0 ? "+" : ""}{driver.difference_pct_point}%p</em>
+      </div>)}
+    </div>}
+    <div className="message-actions">
+      <button onClick={() => onOpenMap(result.region, "저장된 사용자 영역 분석", [], [], result.metric.id)}><MapPinned size={14} /> 공간분석 열기</button>
+      <button className={materialSelected ? "selected" : ""} onClick={onToggleMaterial}>
+        {materialSelected ? <BookMarked size={14} /> : <BookmarkPlus size={14} />}
+        {materialSelected ? "보고서 자료에서 제외" : "보고서 자료에 추가"}
+      </button>
+    </div>
+  </div>;
 }
 
 function QueryMessage({
@@ -1466,7 +1550,13 @@ function ReportMessage({
   preview: string;
   provenance: ProvenanceEntry[];
   region: string | null;
-  onOpenMap: (region: string | null, context?: string, grades?: string[], focusNames?: string[]) => void;
+  onOpenMap: (
+    region: string | null,
+    context?: string,
+    grades?: string[],
+    focusNames?: string[],
+    metricId?: string,
+  ) => void;
   onSave: (markdown: string) => Promise<void>;
   onCancel: () => Promise<void>;
   onRetry: () => Promise<void>;
@@ -1486,6 +1576,14 @@ function ReportMessage({
   const [editLoading, setEditLoading] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState("");
+  const markdownPreview = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!selectedEvidence) return;
+    markdownPreview.current
+      ?.querySelector<HTMLElement>(`[data-evidence-id="${selectedEvidence.id}"]`)
+      ?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [selectedEvidence?.id]);
   const [jobActionLoading, setJobActionLoading] = useState(false);
   const [jobActionError, setJobActionError] = useState("");
 
@@ -1595,8 +1693,20 @@ function ReportMessage({
           disabled={editing || editLoading}
           onClick={beginEditing}
         ><FilePenLine size={15} /> {editLoading ? "원문 불러오는 중…" : "직접 편집"}</button>}
-        <a href={`/api/reports/${job.job_id}/download/md`}><ArrowDownToLine size={15} /> Markdown</a>
-        {result.report_hwpx_path && <a href={`/api/reports/${job.job_id}/download/hwpx`}><ArrowDownToLine size={15} /> HWPX</a>}
+        <a
+          href={`/api/reports/${job.job_id}/download/md`}
+          onClick={(event) => {
+            event.preventDefault();
+            downloadInBrowser(`/api/reports/${job.job_id}/download/md`);
+          }}
+        ><ArrowDownToLine size={15} /> Markdown</a>
+        {result.report_hwpx_path && <a
+          href={`/api/reports/${job.job_id}/download/hwpx`}
+          onClick={(event) => {
+            event.preventDefault();
+            downloadInBrowser(`/api/reports/${job.job_id}/download/hwpx`);
+          }}
+        ><ArrowDownToLine size={15} /> HWPX</a>}
       </div>
       <div className="revision-hint"><FilePenLine size={14} /><span><strong>두 가지 편집</strong> 위 버튼으로 직접 수정하거나, “정책 제언을 더 짧게”처럼 대화로 요청하세요.</span>{Number(result.revision_count || 0) > 0 && <b>v{Number(result.revision_count) + 1}</b>}</div>
       {editError && !editing && <p className="report-editor-error standalone"><CircleAlert size={13} /> {editError}</p>}
@@ -1637,7 +1747,7 @@ function ReportMessage({
           <strong>{provenance.filter((entry) => entry.grounded).length}개 연결</strong>
         </div>
         <div className={`evidence-layout ${selectedEvidence ? "with-panel" : ""}`}>
-          <div className="markdown-preview"><ReactMarkdown components={{
+          <div className="markdown-preview" ref={markdownPreview}><ReactMarkdown components={{
             p: ({ children }) => (
               <EvidenceParagraph entries={provenance} onSelect={showEvidence}>
                 {children}
@@ -1689,6 +1799,7 @@ function EvidenceParagraph({
       <button
         type="button"
         className={`evidence-sentence ${entry.grounded ? "grounded" : "general"}`}
+        data-evidence-id={entry.id}
         aria-label={`${entry.grounded ? "근거 보기" : "설명 보기"}: ${sentence}`}
         onClick={() => onSelect(entry)}
       >
@@ -1721,7 +1832,13 @@ function EvidencePanel({
   entry: ProvenanceEntry;
   loading: boolean;
   onClose: () => void;
-  onOpenMap: (region: string | null, context?: string, grades?: string[], focusNames?: string[]) => void;
+  onOpenMap: (
+    region: string | null,
+    context?: string,
+    grades?: string[],
+    focusNames?: string[],
+    metricId?: string,
+  ) => void;
 }) {
   return <aside className="evidence-panel" aria-live="polite">
     <header>
@@ -1741,6 +1858,7 @@ function EvidencePanel({
         entry.sentence,
         entry.map_context!.grades,
         entry.map_context!.adm_names,
+        entry.map_context!.metric_id,
       )}
     ><MapPinned size={13} /> 지도에서 보기</button>}
     {!entry.grounded && <p className="evidence-note">

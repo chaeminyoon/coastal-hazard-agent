@@ -629,4 +629,68 @@ def test_report_manager_exposes_map_filters_for_a_grounded_sentence(tmp_path):
         "region": "부산광역시 수영구",
         "adm_names": ["남천2동"],
         "grades": ["5"],
+        "metric_id": "overall",
     }
+
+
+def test_report_manager_does_not_treat_sentence_endings_as_admin_names(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    manager.jobs[created["job_id"]]["result"]["stats"] = {
+        "위험성등급분포": {"5": {"pct": 21.4}},
+    }
+    manager.file(created["job_id"], "md").write_text(
+        "# 보고서\n\n등급분포에 따르면 해수면 위험의 5등급 비율은 21.4%이다.\n",
+        encoding="utf-8",
+    )
+
+    entry = manager.provenance(created["job_id"])[0]
+
+    assert entry["map_context"]["adm_names"] == []
+
+
+def test_report_manager_links_composite_metric_to_map_context(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    manager.jobs[created["job_id"]]["result"]["stats"] = {
+        "노출성등급분포": {"4": {"pct": 18.2}},
+    }
+    manager.file(created["job_id"], "md").write_text(
+        "# 보고서\n\n노출성지수 4등급 비율은 18.2%이다.\n",
+        encoding="utf-8",
+    )
+
+    entry = manager.provenance(created["job_id"])[0]
+
+    assert entry["map_context"]["metric_id"] == "exposure"
+
+
+def test_report_manager_exposes_actual_vulnerability_gpkg_field(tmp_path):
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    manager.jobs[created["job_id"]]["result"]["stats"] = {
+        "취약성지수(가중)등급분포": {"5": {"pct": 7.1}},
+    }
+    manager.file(created["job_id"], "md").write_text(
+        "# 보고서\n\n취약성지수(가중) 5등급 비율은 7.1%이다.\n",
+        encoding="utf-8",
+    )
+
+    entry = manager.provenance(created["job_id"])[0]
+
+    assert "취약성지수(가중)_등급" in entry["gpkg_fields"]

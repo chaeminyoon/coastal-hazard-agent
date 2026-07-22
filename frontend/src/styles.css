@@ -885,6 +885,239 @@ body {
   }
 }
 
+.selection-tools {
+  display: grid;
+  grid-template-columns: 1fr 1.35fr auto;
+  gap: 6px;
+}
+
+.selection-tools button,
+.scenario-save-row button,
+.scenario-list-toggle {
+  min-height: 34px;
+  padding: 7px 9px;
+  color: #315b83;
+  background: #ffffff;
+  border: 1px solid #cbdbea;
+  border-radius: 7px;
+  font: 700 12px/1.5 "Pretendard GOV", "Malgun Gothic", sans-serif;
+}
+
+.selection-tools button:hover,
+.selection-tools button.active {
+  color: #ffffff;
+  background: #0969ce;
+  border-color: #0969ce;
+}
+
+.selection-tools button:disabled,
+.scenario-save-row button:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.selection-help {
+  display: block;
+  margin: 7px 2px 9px;
+  color: #6f8499;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.scenario-save-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.scenario-save-row input {
+  min-width: 0;
+  padding: 7px 9px;
+  color: #173d63;
+  background: #ffffff;
+  border: 1px solid #cbdbea;
+  border-radius: 7px;
+  font: 400 12px/1.5 "Pretendard GOV", "Malgun Gothic", sans-serif;
+}
+
+.scenario-list-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.scenario-list-toggle span {
+  min-width: 22px;
+  padding: 1px 6px;
+  color: #075fcb;
+  background: #eaf3fc;
+  border-radius: 999px;
+}
+
+.scenario-list {
+  display: grid;
+  gap: 5px;
+  margin-top: 7px;
+  padding: 7px;
+  background: #eaf1f8;
+  border-radius: 8px;
+}
+
+.scenario-list > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  gap: 4px;
+}
+
+.scenario-list button {
+  min-width: 0;
+  padding: 7px;
+  color: #244a70;
+  background: #ffffff;
+  border: 1px solid #d2dfeb;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.scenario-list strong,
+.scenario-list small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scenario-list small,
+.selection-error {
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.selection-error {
+  display: block;
+  margin-top: 7px;
+  color: #b33343;
+}
+
+.selection-result-card {
+  position: absolute;
+  z-index: 760;
+  top: 12px;
+  right: 12px;
+  width: min(360px, calc(100% - 24px));
+  padding: 16px;
+  color: #173d63;
+  background: rgba(255, 255, 255, .97);
+  border: 1px solid #bcd3e8;
+  border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(18, 58, 96, .2);
+  backdrop-filter: blur(12px);
+}
+
+.selection-result-card > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #52718f;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.selection-result-card > div:first-child button {
+  color: #66809a;
+  background: transparent;
+  border: 0;
+}
+
+.selection-result-card > strong {
+  display: block;
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.selection-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.selection-metrics div {
+  padding: 9px;
+  background: #eef5fb;
+  border-radius: 7px;
+}
+
+.selection-metrics dt,
+.selection-metrics dd {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.selection-metrics dd { margin-top: 3px; color: #075fcb; font-weight: 700; }
+.overlap-list { display: grid; gap: 4px; margin: 10px 0; }
+.overlap-list > span { color: #617b95; font-size: 11px; font-weight: 700; }
+.overlap-list > div { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 7px; font-size: 11px; line-height: 1.5; }
+.overlap-list em { color: #075fcb; font-style: normal; }
+.selection-result-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.selection-result-actions button { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 7px 10px; color: #23527e; background: #f4f8fc; border: 1px solid #c8dced; border-radius: 7px; font-weight: 700; }
+.selection-result-actions button.selected { color: #08745b; background: #e9f7f2; border-color: #a9dccd; }
+
+.spatial-selection-message {
+  padding: 20px;
+  color: #173d63;
+  background: #ffffff;
+  border: 1px solid #c9dced;
+  border-radius: 13px;
+  box-shadow: 0 8px 24px rgba(23, 61, 99, .08);
+}
+
+.spatial-selection-message h3 { margin: 10px 0 4px; font-size: 20px; line-height: 1.5; }
+.spatial-selection-message > p { margin: 0; font-size: 16px; line-height: 1.65; }
+.spatial-selection-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 16px 0; }
+.spatial-selection-stats > div { padding: 12px; background: #eef5fb; border-radius: 8px; }
+.spatial-selection-stats span,.spatial-selection-stats strong { display: block; font-size: 14px; line-height: 1.5; }
+.spatial-selection-stats strong { margin-top: 3px; color: #075fcb; }
+.spatial-selection-overlaps { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.spatial-selection-overlaps span { padding: 6px 9px; color: #3e6388; background: #f5f8fb; border: 1px solid #d7e4ef; border-radius: 999px; font-size: 12px; }
+.selection-analysis-copy { margin: 10px 0 0 !important; padding: 12px 14px; color: #294f74; background: #f4f8fc; border-left: 3px solid #1584dc; border-radius: 0 8px 8px 0; font-size: 15px !important; line-height: 1.65 !important; }
+.selection-driver-table { margin: 14px 0; overflow: hidden; border: 1px solid #d4e2ee; border-radius: 9px; }
+.selection-driver-table > div { display: grid; grid-template-columns: 1.1fr .8fr 1.2fr .55fr; align-items: center; gap: 8px; padding: 9px 11px; font-size: 12px; line-height: 1.5; }
+.selection-driver-table > div:first-child { color: #5a7590; background: #eaf2f9; font-weight: 700; }
+.selection-driver-table > div + div { border-top: 1px solid #e2ebf3; }
+.selection-driver-table strong small { display: block; color: #7a8fa3; font-size: 10px; font-weight: 400; }
+.selection-driver-table b { color: #075fcb; }
+.selection-driver-table em { color: #b4472d; font-style: normal; font-weight: 700; text-align: right; }
+.spatial-selection-message .message-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.spatial-selection-message .message-actions button { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 8px 12px; color: #24547f; background: #f4f8fc; border: 1px solid #c7dced; border-radius: 8px; font: 700 13px/1.5 "Pretendard GOV", "Malgun Gothic", sans-serif; }
+.spatial-selection-message .message-actions button:hover { color: #075fcb; border-color: #8ebcec; }
+.spatial-selection-message .message-actions button.selected { color: #08745b; background: #e9f7f2; border-color: #a9dccd; }
+
+.map-export-dialog { margin-top: 9px; padding: 12px; background: #ffffff; border: 1px solid #bfd5e8; border-radius: 10px; box-shadow: 0 10px 28px rgba(18, 55, 92, .12); }
+.map-export-dialog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; color: #173d63; font-size: 13px; line-height: 1.5; }
+.map-export-dialog-head button { display: grid; place-items: center; color: #6e8398; background: transparent; border: 0; }
+.map-export-dialog fieldset { margin: 0 0 10px; padding: 0; border: 0; }
+.map-export-dialog legend { margin-bottom: 6px; color: #617b95; font-size: 11px; font-weight: 700; line-height: 1.5; }
+.map-export-dialog fieldset { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.map-export-dialog legend { grid-column: 1 / -1; }
+.map-export-dialog label { position: relative; }
+.map-export-dialog label input { position: absolute; opacity: 0; pointer-events: none; }
+.map-export-dialog label span { display: grid; place-items: center; min-height: 34px; padding: 6px; color: #476681; background: #f4f8fc; border: 1px solid #d2e0ec; border-radius: 7px; font-size: 11px; font-weight: 700; line-height: 1.5; cursor: pointer; }
+.map-export-dialog label input:checked + span { color: #ffffff; background: #0969ce; border-color: #0969ce; }
+.map-export-dialog label.disabled span { opacity: .4; cursor: not-allowed; }
+.map-export-confirm { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 38px; color: #ffffff; background: #0b5cab; border: 0; border-radius: 8px; font: 700 12px/1.5 "Pretendard GOV", "Malgun Gothic", sans-serif; }
+.map-export-confirm:disabled { opacity: .55; }
+
+@media (max-width: 720px) {
+  .selection-tools { grid-template-columns: 1fr 1fr; }
+  .selection-tools button:last-child { grid-column: 1 / -1; }
+  .spatial-selection-stats { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 920px) {
   .chat-app {
     grid-template-columns: 1fr;

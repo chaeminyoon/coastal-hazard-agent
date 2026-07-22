@@ -1,4 +1,4 @@
-import type { FeatureCollection } from "geojson";
+import type { FeatureCollection, Polygon } from "geojson";
 
 export type Region = { name: string; districts: string[] };
 export type AuthUser = { id: string; username: string; role: "admin" | "user" };
@@ -110,6 +110,8 @@ export type SpatialMapExport = SpatialImageReference & {
   metric: string;
   grades: string[];
   feature_count: number;
+  background: "satellite" | "composite" | "transparent";
+  extent: "region" | "viewport" | "selection";
   image_url: string;
   download_url: string;
 };
@@ -168,6 +170,7 @@ export type ProvenanceEntry = {
     region: string | null;
     adm_names: string[];
     grades: string[];
+    metric_id: string;
   };
 };
 
@@ -197,6 +200,56 @@ export type SpatialFeatureCollection = FeatureCollection & {
     display_crs?: string;
     metric?: Omit<SpatialGradeMetric, "grade_counts">;
   };
+};
+
+export type SpatialSelectionAnalysis = {
+  selection_id: string;
+  region: string;
+  metric: Omit<SpatialGradeMetric, "grade_counts">;
+  geometry: Polygon;
+  stats: {
+    selected_count: number;
+    average_grade: number | null;
+    high_risk_count: number;
+    high_risk_pct: number;
+    grade_counts: Record<string, number>;
+  };
+  overlaps: Array<{
+    metric_id: string;
+    label: string;
+    high_risk_count: number;
+    high_risk_pct: number;
+  }>;
+  feature_collection: SpatialFeatureCollection;
+  summary: string;
+  analysis: {
+    narrative: string;
+    drivers: Array<{
+      factor: string;
+      group: string;
+      unit: string;
+      selected_mean: number;
+      region_mean: number;
+      selected_high_risk_pct: number;
+      region_high_risk_pct: number;
+      difference_pct_point: number;
+      high_risk_range: [number, number] | null;
+    }>;
+  };
+  report_material: Omit<ReportMaterial, "source_id">;
+};
+
+export type SpatialScenario = {
+  id: string;
+  name: string;
+  region: string;
+  metric: string;
+  grades: string[];
+  geometry: Polygon;
+  latest_result: SpatialSelectionAnalysis | null;
+  created_at: string;
+  updated_at: string;
+  last_run_at: string | null;
 };
 
 let csrfToken = "";
@@ -372,11 +425,42 @@ export const api = {
     if (focusNames.length) params.set("focus", focusNames.join(","));
     return request<SpatialFeatureCollection>(`/api/spatial/features?${params}`);
   },
+  spatialSelection: (payload: {
+    region: string;
+    metric: string;
+    grades: string[];
+    geometry: Polygon;
+  }) => request<SpatialSelectionAnalysis>("/api/spatial/selections", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  }),
+  spatialScenarios: () => request<SpatialScenario[]>("/api/spatial/scenarios"),
+  saveSpatialScenario: (payload: {
+    name: string;
+    region: string;
+    metric: string;
+    grades: string[];
+    geometry: Polygon;
+  }) => request<SpatialScenario>("/api/spatial/scenarios", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  }),
+  runSpatialScenario: (id: string) => request<SpatialSelectionAnalysis>(
+    `/api/spatial/scenarios/${id}/run`,
+    { method: "POST" },
+  ),
+  deleteSpatialScenario: (id: string) => request<{ id: string; deleted: boolean }>(
+    `/api/spatial/scenarios/${id}`,
+    { method: "DELETE" },
+  ),
   spatialExport: (payload: {
     region: string;
     metric: string;
     grades: string[];
     focus_names: string[];
+    background: "satellite" | "composite" | "transparent";
+    extent: "region" | "viewport" | "selection";
+    geometry?: Polygon;
   }) => request<SpatialMapExport>("/api/spatial/exports", {
     method: "POST",
     body: JSON.stringify(payload),
