@@ -466,6 +466,12 @@ class SpatialService:
         return {
             "selection_id": selection_id,
             "region": region,
+            "grades": safe_grades,
+            "selected_ftr_ids": (
+                selected["FTR_IDN"].dropna().astype(str).drop_duplicates().tolist()
+                if "FTR_IDN" in selected
+                else []
+            ),
             "metric": selected_metric,
             "geometry": geometry,
             "stats": stats,
@@ -731,6 +737,60 @@ class SpatialService:
         }
 
 
+class _SelectionScopedEngine:
+    _grid_reference = re.compile(
+        r'(?P<prefix>\b(?:FROM|JOIN)\s+)(?:"grid"|grid)(?=\s|$|[,)]|\.)',
+        re.IGNORECASE,
+    )
+
+    def __init__(self, engine, selection_id: str, ftr_ids: list[str]):
+        self.engine = engine
+        safe_id = re.sub(r"[^A-Za-z0-9_]", "_", selection_id).strip("_") or "selection"
+        self.table_name = f"selection_scope_{safe_id[:48]}"
+        self.ftr_ids = list(dict.fromkeys(str(value) for value in ftr_ids))
+
+    @staticmethod
+    def _quote(value: str) -> str:
+        return value.replace("'", "''")
+
+    def _scope_sql(self, sql: str) -> str:
+        cleaned = self.engine.validate(sql)
+        if re.search(rf"\b{re.escape(self.table_name)}\b", cleaned, re.IGNORECASE):
+            return cleaned
+        scoped_body, replacements = self._grid_reference.subn(
+            lambda match: f"{match.group('prefix')}{self.table_name}",
+            cleaned,
+        )
+        if not replacements:
+            return cleaned
+        condition = "FALSE"
+        if self.ftr_ids:
+            values = ", ".join(f"'{self._quote(value)}'" for value in self.ftr_ids)
+            condition = f'CAST("FTR_IDN" AS VARCHAR) IN ({values})'
+        scope_cte = f'{self.table_name} AS (SELECT * FROM grid WHERE {condition})'
+        if re.match(r"^WITH\b", scoped_body, re.IGNORECASE):
+            return re.sub(
+                r"^WITH\b",
+                f"WITH {scope_cte},",
+                scoped_body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        return f"WITH {scope_cte} {scoped_body}"
+
+    def validate(self, sql: str) -> str:
+        return self._scope_sql(sql)
+
+    def run(self, sql: str, limit: int = 200):
+        return self.engine.run(self._scope_sql(sql), limit=limit)
+
+    def schema_doc(self) -> str:
+        return (
+            self.engine.schema_doc()
+            + f"\n\n현재 조회 범위는 사용자 선택 영역 {self.table_name}으로 강제 제한됩니다."
+        )
+
+
 class QueryService:
     RISK_GRADE = "위험성지수_등급"
     def __init__(self, engine_factory=None, ask_fn=None):
@@ -854,6 +914,17 @@ class QueryService:
         analysis_context: dict | None = None,
     ) -> dict:
         engine = self.engine_factory()
+        selection = (analysis_context or {}).get("selection") or None
+        selected_ftr_ids = list((analysis_context or {}).get("selected_ftr_ids") or [])
+        query_engine = (
+            _SelectionScopedEngine(
+                engine,
+                str(selection.get("id") or "selection"),
+                selected_ftr_ids,
+            )
+            if selection
+            else engine
+        )
         prompt = question
         if scope == "selected_region" and region:
             prompt = (
@@ -873,6 +944,11 @@ class QueryService:
             comparisons = analysis_context.get("comparison_regions") or []
             if comparisons:
                 context_lines.append(f"- 비교 지역: {', '.join(comparisons)}")
+            if selection:
+                context_lines.append(
+                    f"- 사용자 선택 영역: {selection.get('id')} · "
+                    f"교차 격자 {len(selected_ftr_ids):,}개로 모든 grid 조회를 강제 제한"
+                )
             prompt = "\n".join(context_lines) + "\n\n" + prompt
         recent_history = (history or [])[-6:]
         if recent_history:
@@ -910,9 +986,14 @@ class QueryService:
             "비율은 %, 표준화 값은 무단위, 등급은 1~5등급으로 표기하세요.\n\n"
             + prompt
         )
-        response = self.ask_fn(prompt, engine=engine)
+        response = self.ask_fn(prompt, engine=query_engine)
+        queries = (
+            [query_engine.validate(sql) for sql in response.get("queries", [])]
+            if selection
+            else list(response.get("queries", []))
+        )
         result_tables = []
-        for sql in response.get("queries", []):
+        for sql in queries:
             columns, rows = engine.run(sql)
             result_tables.append(
                 {"columns": list(columns), "rows": [list(row) for row in rows]}
@@ -921,9 +1002,18 @@ class QueryService:
             "question": question,
             "region": region,
             "answer": response.get("answer", ""),
-            "queries": response.get("queries", []),
+            "queries": queries,
             "results": result_tables,
             "grounded": bool(response.get("grounded")),
+            "scope": (
+                {
+                    "type": "spatial_selection",
+                    "selection_id": str(selection.get("id") or "selection"),
+                    "selected_count": len(selected_ftr_ids),
+                }
+                if selection
+                else None
+            ),
         }
 
 

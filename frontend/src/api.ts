@@ -18,6 +18,13 @@ export type AnalysisContext = {
   region: string | null;
   grades: string[];
   comparison_regions: string[];
+  selection?: {
+    id: string;
+    metric: string;
+    grades: string[];
+    geometry: Polygon;
+    ftr_ids: string[];
+  } | null;
 };
 
 export type AnalysisHistoryEntry = {
@@ -60,6 +67,11 @@ export type QueryResult = {
   queries: string[];
   results: Array<{ columns: string[]; rows: Array<Array<string | number | null>> }>;
   grounded: boolean;
+  scope?: {
+    type: "spatial_selection";
+    selection_id: string;
+    selected_count: number;
+  } | null;
 };
 
 export type McpChart = {
@@ -205,6 +217,8 @@ export type SpatialFeatureCollection = FeatureCollection & {
 export type SpatialSelectionAnalysis = {
   selection_id: string;
   region: string;
+  grades?: string[];
+  selected_ftr_ids?: string[];
   metric: Omit<SpatialGradeMetric, "grade_counts">;
   geometry: Polygon;
   stats: {

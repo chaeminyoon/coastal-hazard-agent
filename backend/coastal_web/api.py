@@ -19,6 +19,17 @@ class ChatHistoryItem(BaseModel):
     content: str = Field(min_length=1, max_length=2000)
 
 
+class SpatialAnalysisContextRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+    metric: str = Field(default="overall", min_length=1, max_length=50)
+    grades: list[Literal["1", "2", "3", "4", "5"]] = Field(
+        default_factory=list,
+        max_length=5,
+    )
+    geometry: dict[str, Any]
+    ftr_ids: list[str] | None = Field(default=None, max_length=5000)
+
+
 class AnalysisContextRequest(BaseModel):
     region: str | None = Field(default=None, max_length=100)
     grades: list[Literal["1", "2", "3", "4", "5"]] = Field(
@@ -26,6 +37,7 @@ class AnalysisContextRequest(BaseModel):
         max_length=5,
     )
     comparison_regions: list[str] = Field(default_factory=list, max_length=5)
+    selection: SpatialAnalysisContextRequest | None = None
 
 
 class QueryRequest(BaseModel):
@@ -470,16 +482,36 @@ def create_app(
 
     @app.post("/api/queries")
     def query(request: QueryRequest, http_request: Request):
+        analysis_context = (
+            request.analysis_context.model_dump()
+            if request.analysis_context
+            else None
+        )
+        selection = (analysis_context or {}).get("selection")
+        if selection:
+            captured_ids = selection.get("ftr_ids")
+            if captured_ids is not None:
+                analysis_context["selected_ftr_ids"] = captured_ids
+            else:
+                try:
+                    spatial_result = app.state.spatial_service.analyze_selection(
+                        request.region or analysis_context.get("region"),
+                        selection["geometry"],
+                        selection["grades"],
+                        selection["metric"],
+                    )
+                except ValueError as error:
+                    raise HTTPException(status_code=400, detail=str(error))
+                analysis_context["selected_ftr_ids"] = spatial_result.get(
+                    "selected_ftr_ids",
+                    [],
+                )
         result = app.state.query_service.ask(
             request.question,
             region=request.region,
             scope=request.scope,
             history=[item.model_dump() for item in request.history],
-            analysis_context=(
-                request.analysis_context.model_dump()
-                if request.analysis_context
-                else None
-            ),
+            analysis_context=analysis_context,
         )
         app.state.history_service.record(
             kind="query",

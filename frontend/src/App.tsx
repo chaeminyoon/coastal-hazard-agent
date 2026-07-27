@@ -252,7 +252,11 @@ function App() {
   const region = [sido, district].filter(Boolean).join(" ") || null;
 
   useEffect(() => {
-    setAnalysisContext((current) => ({ ...current, region }));
+    setAnalysisContext((current) => ({
+      ...current,
+      region,
+      selection: current.region && current.region !== region ? null : current.selection,
+    }));
   }, [region]);
 
   useEffect(() => {
@@ -521,6 +525,17 @@ function App() {
 
   const shareSpatialSelection = (analysis: SpatialSelectionAnalysis) => {
     const id = `selection:${analysis.selection_id}`;
+    setAnalysisContext((current) => ({
+      ...current,
+      region: analysis.region,
+      selection: {
+        id: analysis.selection_id,
+        metric: analysis.metric.id,
+        grades: analysis.grades || [],
+        geometry: analysis.geometry,
+        ftr_ids: analysis.selected_ftr_ids || [],
+      },
+    }));
     setMessages((current) => [
       ...current.filter((message) => message.id !== id),
       {
@@ -623,6 +638,7 @@ function App() {
       region: targetRegion,
       grades: gradesFromPrompt(prompt, analysisContext.grades),
       comparison_regions: nextComparisonRegions,
+      selection: changesPrimaryRegion ? null : analysisContext.selection,
     };
     const latestReport = [...messages].reverse().find((message) => (
       message.kind === "report" && message.report?.status === "completed" && message.preview
