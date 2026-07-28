@@ -10,6 +10,20 @@ from typing import Any
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
+REQUIRED_TOOLS = {"recommend_visualizations", "plot_auto"}
+CUSTOM_CHART_LABELS = {
+    "bar": "막대 차트",
+    "stacked_bar": "누적 막대 차트",
+    "line": "선 차트",
+    "area": "영역 차트",
+    "scatter": "산점도",
+    "histogram": "히스토그램",
+    "boxplot": "상자수염 차트",
+    "violin": "바이올린 차트",
+    "correlation_heatmap": "상관관계 히트맵",
+    "pivot_heatmap": "피벗 히트맵",
+}
+
 
 def _result_data(result: Any) -> dict:
     is_error = getattr(result, "isError", getattr(result, "is_error", False))
@@ -82,23 +96,189 @@ def _label_numeric_pair(csv_path: Path) -> tuple[str, str] | None:
     return label, numeric[0]
 
 
-async def run(csv_path: Path, output_dir: Path, title: str) -> dict:
+def _server_parameters(output_dir: Path | None = None) -> StdioServerParameters:
     environment = os.environ.copy()
-    environment["MCP_OUTPUT_DIR"] = str(output_dir)
-    parameters = StdioServerParameters(
+    if output_dir is not None:
+        environment["MCP_OUTPUT_DIR"] = str(output_dir)
+    server_path = Path(__file__).with_name("mcp_server.py")
+    return StdioServerParameters(
         command=sys.executable,
-        args=["-m", "data_analysis"],
+        args=[str(server_path)],
         env=environment,
     )
+
+
+def _custom_tool_call(
+    csv_path: Path,
+    title: str,
+    spec: dict[str, Any],
+) -> tuple[str, dict[str, Any], list[str], str]:
+    chart = spec["chart"]
+    common = {"csv_path": str(csv_path), "title": title}
+    x_column = spec.get("x_column")
+    y_column = spec.get("y_column")
+    group_column = spec.get("group_column")
+    stack_column = spec.get("stack_column")
+    aggregation = spec.get("aggregation", "mean")
+
+    if chart == "bar":
+        tool_name = "plot_bar"
+        arguments = {
+            **common,
+            "column": x_column,
+            "y_column": y_column,
+            "agg": aggregation,
+            "top_n": spec.get("top_n", 20),
+            "interactive": False,
+        }
+    elif chart == "stacked_bar":
+        tool_name = "plot_stacked_bar"
+        arguments = {
+            **common,
+            "category_column": x_column,
+            "stack_column": stack_column,
+            "y_column": y_column,
+            "agg": aggregation,
+            "normalize": spec.get("normalize", False),
+            "top_n": spec.get("top_n", 20),
+        }
+    elif chart in {"line", "area"}:
+        tool_name = f"plot_{chart}"
+        arguments = {
+            **common,
+            "x_column": x_column,
+            "y_column": y_column,
+            "group_column": group_column,
+            "agg": aggregation,
+        }
+        if chart == "line":
+            arguments["interactive"] = False
+    elif chart == "scatter":
+        tool_name = "plot_scatter"
+        arguments = {
+            **common,
+            "x_column": x_column,
+            "y_column": y_column,
+            "hue_column": group_column,
+            "xlabel": spec.get("x_label"),
+            "ylabel": spec.get("y_label"),
+        }
+    elif chart == "histogram":
+        tool_name = "plot_histogram"
+        arguments = {
+            **common,
+            "column": x_column,
+            "bins": spec.get("bins", 10),
+            "xlabel": spec.get("x_label"),
+            "ylabel": spec.get("y_label") or "격자 수 (개)",
+        }
+    elif chart == "boxplot":
+        tool_name = "plot_boxplot"
+        arguments = {
+            **common,
+            "column": y_column,
+            "by_column": x_column,
+            "xlabel": spec.get("x_label"),
+            "ylabel": spec.get("y_label"),
+        }
+    elif chart == "violin":
+        tool_name = "plot_violin"
+        arguments = {
+            **common,
+            "column": y_column,
+            "by_column": x_column,
+        }
+    elif chart == "correlation_heatmap":
+        tool_name = "plot_correlation_heatmap"
+        arguments = {
+            "csv_path": str(csv_path),
+            "columns": spec.get("columns") or None,
+        }
+    elif chart == "pivot_heatmap":
+        tool_name = "plot_pivot_heatmap"
+        arguments = {
+            **common,
+            "index_column": x_column,
+            "column_column": group_column,
+            "value_column": y_column,
+            "agg": aggregation,
+        }
+    else:
+        raise RuntimeError(f"지원하지 않는 사용자 지정 그래프입니다: {chart}")
+
+    arguments = {
+        key: value
+        for key, value in arguments.items()
+        if value is not None
+    }
+    columns = list(dict.fromkeys([
+        column
+        for column in (
+            x_column,
+            y_column,
+            group_column,
+            stack_column,
+            *(spec.get("columns") or []),
+        )
+        if column
+    ]))
+    reason = f"선택한 열을 기준으로 생성한 {CUSTOM_CHART_LABELS[chart]}입니다."
+    return tool_name, arguments, columns, reason
+
+
+async def check_runtime() -> dict:
+    async with stdio_client(_server_parameters()) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            listed = await session.list_tools()
+            tool_names = {tool.name for tool in listed.tools}
+            missing = sorted(REQUIRED_TOOLS - tool_names)
+            return {
+                "ready": not missing,
+                "tools_available": len(tool_names),
+                "missing": missing,
+            }
+
+
+async def run(
+    csv_path: Path,
+    output_dir: Path,
+    title: str,
+    chart_spec: dict[str, Any] | None = None,
+) -> dict:
+    parameters = _server_parameters(output_dir)
     async with stdio_client(parameters) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
             listed = await session.list_tools()
             tool_names = {tool.name for tool in listed.tools}
-            required = {"recommend_visualizations", "plot_auto"}
-            missing = sorted(required - tool_names)
+            missing = sorted(REQUIRED_TOOLS - tool_names)
             if missing:
                 raise RuntimeError(f"필수 MCP 도구가 없습니다: {', '.join(missing)}")
+
+            if chart_spec is not None:
+                tool_name, arguments, columns, reason = _custom_tool_call(
+                    csv_path,
+                    title,
+                    chart_spec,
+                )
+                if tool_name not in tool_names:
+                    raise RuntimeError(f"선택한 MCP 그래프 도구가 없습니다: {tool_name}")
+                plot_result = await session.call_tool(tool_name, arguments=arguments)
+                chart = {
+                    "chart": chart_spec["chart"],
+                    "columns": columns,
+                    "reason": reason,
+                    "output_path": _result_value(plot_result),
+                }
+                return {
+                    **chart,
+                    "charts": [chart],
+                    "alternatives": [],
+                    "column_roles": {},
+                    "tool_calls": [tool_name],
+                    "tools_available": len(tool_names),
+                }
 
             recommendation_result = await session.call_tool(
                 "recommend_visualizations",
@@ -211,11 +391,27 @@ async def run(csv_path: Path, output_dir: Path, title: str) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--csv", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--csv", type=Path)
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--title", default="고급 데이터 분석")
+    parser.add_argument("--spec-json")
     args = parser.parse_args()
-    result = asyncio.run(run(args.csv.resolve(), args.output_dir.resolve(), args.title))
+    if args.check:
+        result = asyncio.run(check_runtime())
+        print(json.dumps(result, ensure_ascii=False))
+        return
+    if args.csv is None or args.output_dir is None:
+        parser.error("--csv와 --output-dir가 필요합니다.")
+    chart_spec = json.loads(args.spec_json) if args.spec_json else None
+    result = asyncio.run(
+        run(
+            args.csv.resolve(),
+            args.output_dir.resolve(),
+            args.title,
+            chart_spec,
+        )
+    )
     print(json.dumps(result, ensure_ascii=False))
 
 

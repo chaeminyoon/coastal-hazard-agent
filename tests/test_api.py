@@ -190,8 +190,14 @@ class FakeMcpAnalysisService:
         self.request = None
         self.asset_path = asset_path
 
-    def analyze(self, question, columns, rows):
-        self.request = {"question": question, "columns": columns, "rows": rows}
+    def analyze(self, question, columns, rows, chart_spec=None, owner_id=None):
+        self.request = {
+            "question": question,
+            "columns": columns,
+            "rows": rows,
+            "chart_spec": chart_spec,
+            "owner_id": owner_id,
+        }
         return {
             "analysis_id": "analysis-1",
             "chart": "bar",
@@ -202,10 +208,13 @@ class FakeMcpAnalysisService:
             "tools_available": 60,
         }
 
-    def asset(self, analysis_id, name):
+    def asset(self, analysis_id, name, owner_id=None):
         if analysis_id == "analysis-1" and name == "chart.png":
             return self.asset_path
         return None
+
+    def readiness_checks(self):
+        return {"mcp_output_root": True, "mcp_runtime": True}
 
 
 class FakeHistoryService:
@@ -327,7 +336,12 @@ def test_ready_health_endpoint_rejects_missing_dependency():
     assert response.status_code == 503
     assert response.json() == {
         "status": "not_ready",
-        "checks": {"agent_root": False, "artifact_root": True},
+        "checks": {
+            "agent_root": False,
+            "artifact_root": True,
+            "mcp_output_root": True,
+            "mcp_runtime": True,
+        },
     }
 
 
@@ -363,6 +377,22 @@ def test_runtime_readiness_includes_database_and_redis(monkeypatch):
         "artifact_root": True,
         "database": True,
         "redis": True,
+    }
+
+
+def test_runtime_readiness_includes_mcp_service_checks():
+    from coastal_web.api import _runtime_readiness
+
+    settings = FakeSettings({"agent_root": True, "artifact_root": True})
+
+    assert _runtime_readiness(
+        settings,
+        mcp_service=FakeMcpAnalysisService(),
+    ) == {
+        "agent_root": True,
+        "artifact_root": True,
+        "mcp_output_root": True,
+        "mcp_runtime": True,
     }
 
 
@@ -1233,6 +1263,42 @@ def test_mcp_analysis_endpoint_delegates_duckdb_result_table():
     assert response.status_code == 200
     assert response.json()["tools_available"] == 60
     assert service.request["columns"] == ["지역", "위험도"]
+
+
+def test_mcp_analysis_endpoint_forwards_custom_chart_spec():
+    service = FakeMcpAnalysisService()
+    response = _client(mcp_service=service).post(
+        "/api/mcp/analyze",
+        json={
+            "question": "강우와 위험도의 관계를 보여줘",
+            "columns": ["강우", "위험도", "지역"],
+            "rows": [[20.5, 4.2, "민락동"], [12.1, 3.1, "광안동"]],
+            "chart_spec": {
+                "chart": "scatter",
+                "x_column": "강우",
+                "y_column": "위험도",
+                "group_column": "지역",
+                "x_label": "강우 (mm/h)",
+                "y_label": "위험도",
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    assert service.request["chart_spec"] == {
+        "chart": "scatter",
+        "x_column": "강우",
+        "y_column": "위험도",
+        "group_column": "지역",
+        "stack_column": None,
+        "columns": [],
+        "aggregation": "mean",
+        "top_n": 20,
+        "bins": 10,
+        "normalize": False,
+        "x_label": "강우 (mm/h)",
+        "y_label": "위험도",
+    }
 
 
 def test_mcp_analysis_asset_endpoint_serves_generated_chart(tmp_path):

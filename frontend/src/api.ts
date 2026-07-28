@@ -89,6 +89,31 @@ export type McpAnalysisResult = McpChart & {
   tools_available: number;
 };
 
+export type McpChartSpec = {
+  chart:
+    | "bar"
+    | "stacked_bar"
+    | "line"
+    | "area"
+    | "scatter"
+    | "histogram"
+    | "boxplot"
+    | "violin"
+    | "correlation_heatmap"
+    | "pivot_heatmap";
+  x_column?: string;
+  y_column?: string;
+  group_column?: string;
+  stack_column?: string;
+  columns?: string[];
+  aggregation?: "mean" | "sum" | "count" | "min" | "max" | "median";
+  top_n?: number;
+  bins?: number;
+  normalize?: boolean;
+  x_label?: string;
+  y_label?: string;
+};
+
 export type ComparisonSummary = {
   region: string;
   grid_count: number;
@@ -399,6 +424,7 @@ export const api = {
     question: string;
     columns: string[];
     rows: QueryResult["results"][number]["rows"];
+    chart_spec?: McpChartSpec;
   }) => request<McpAnalysisResult>("/api/mcp/analyze", {
     method: "POST",
     body: JSON.stringify(payload),

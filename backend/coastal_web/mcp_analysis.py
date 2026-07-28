@@ -1,10 +1,52 @@
 import csv
 import json
 import os
+import re
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Any, Callable
+
+CHART_TYPES = {
+    "bar",
+    "stacked_bar",
+    "line",
+    "area",
+    "scatter",
+    "histogram",
+    "boxplot",
+    "violin",
+    "correlation_heatmap",
+    "pivot_heatmap",
+}
+
+CHART_REQUIRED_COLUMNS = {
+    "bar": ("x_column",),
+    "stacked_bar": ("x_column", "stack_column"),
+    "line": ("x_column", "y_column"),
+    "area": ("x_column", "y_column"),
+    "scatter": ("x_column", "y_column"),
+    "histogram": ("x_column",),
+    "boxplot": ("y_column",),
+    "violin": ("y_column",),
+    "correlation_heatmap": (),
+    "pivot_heatmap": ("x_column", "group_column", "y_column"),
+}
+
+SAFE_ENVIRONMENT_KEYS = {
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "MPLCONFIGDIR",
+    "PATH",
+    "PYTHONPATH",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "WINDIR",
+}
+SAFE_OWNER_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _chart_input(
@@ -32,6 +74,64 @@ def _write_csv(path: Path, columns: list[str], rows: list[list[Any]]) -> None:
         writer.writerows(rows)
 
 
+def _runtime_environment() -> dict[str, str]:
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key in SAFE_ENVIRONMENT_KEYS
+    }
+    environment["PYTHONIOENCODING"] = "utf-8"
+    environment["MCP_FONT_FAMILY"] = os.environ.get(
+        "MCP_FONT_FAMILY",
+        "Pretendard GOV",
+    )
+    return environment
+
+
+def _validate_chart_spec(
+    chart_spec: dict[str, Any],
+    columns: list[str],
+) -> dict[str, Any]:
+    chart = chart_spec.get("chart")
+    if chart not in CHART_TYPES:
+        raise ValueError(f"지원하지 않는 그래프 유형입니다: {chart}")
+
+    missing_fields = [
+        field
+        for field in CHART_REQUIRED_COLUMNS[chart]
+        if not chart_spec.get(field)
+    ]
+    if missing_fields:
+        raise ValueError(
+            f"{chart} 그래프에 필요한 설정이 없습니다: {', '.join(missing_fields)}"
+        )
+
+    selected = [
+        chart_spec.get(field)
+        for field in ("x_column", "y_column", "group_column", "stack_column")
+        if chart_spec.get(field)
+    ]
+    selected.extend(chart_spec.get("columns") or [])
+    unknown = sorted({column for column in selected if column not in columns})
+    if unknown:
+        raise ValueError(f"조회 결과에 없는 열입니다: {', '.join(unknown)}")
+    if chart == "correlation_heatmap" and len(chart_spec.get("columns") or []) < 2:
+        raise ValueError("상관관계 히트맵에는 숫자 열을 두 개 이상 선택해야 합니다.")
+    return chart_spec
+
+
+def _default_python_path(web_root: Path) -> Path:
+    configured = os.environ.get("COASTAL_MCP_PYTHON")
+    if configured:
+        return Path(configured)
+    dedicated = (
+        web_root / ".venv-mcp" / "Scripts" / "python.exe"
+        if os.name == "nt"
+        else web_root / ".venv-mcp" / "bin" / "python"
+    )
+    return dedicated if dedicated.is_file() else Path(sys.executable)
+
+
 class McpAnalysisService:
     def __init__(
         self,
@@ -40,31 +140,94 @@ class McpAnalysisService:
         runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
     ):
         web_root = Path(__file__).resolve().parents[2]
-        self.python_path = Path(
-            python_path or web_root / ".venv-mcp" / "Scripts" / "python.exe"
-        )
+        self.python_path = Path(python_path or _default_python_path(web_root))
         self.bridge_path = Path(__file__).with_name("mcp_bridge.py")
         self.output_root = Path(output_root or web_root / "outputs" / "mcp").resolve()
         self.runner = runner
+        self._runtime_ready: bool | None = None
+
+    def _run(self, command: list[str], timeout: int) -> subprocess.CompletedProcess:
+        return self.runner(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=_runtime_environment(),
+            timeout=timeout,
+            check=False,
+        )
+
+    def readiness_checks(self) -> dict[str, bool]:
+        try:
+            self.output_root.mkdir(parents=True, exist_ok=True)
+            output_ready = self.output_root.is_dir() and os.access(
+                self.output_root,
+                os.W_OK,
+            )
+        except OSError:
+            output_ready = False
+
+        if self._runtime_ready is None:
+            try:
+                completed = self._run(
+                    [
+                        str(self.python_path),
+                        str(self.bridge_path),
+                        "--check",
+                    ],
+                    timeout=30,
+                )
+                payload = json.loads(completed.stdout.strip().splitlines()[-1])
+                self._runtime_ready = bool(
+                    completed.returncode == 0 and payload.get("ready")
+                )
+            except (
+                OSError,
+                subprocess.TimeoutExpired,
+                IndexError,
+                json.JSONDecodeError,
+            ):
+                self._runtime_ready = False
+        return {
+            "mcp_output_root": output_ready,
+            "mcp_runtime": self._runtime_ready,
+        }
 
     def analyze(
         self,
         question: str,
         columns: list[str],
         rows: list[list[Any]],
+        chart_spec: dict[str, Any] | None = None,
+        owner_id: str | None = None,
     ) -> dict:
         if not columns or not rows:
             raise ValueError("MCP 분석에는 열과 행이 하나 이상 필요합니다.")
         if any(len(row) != len(columns) for row in rows):
             raise ValueError("MCP 분석 데이터의 열과 행 길이가 일치하지 않습니다.")
+        if chart_spec is not None:
+            chart_spec = _validate_chart_spec(chart_spec, columns)
+        if owner_id and not SAFE_OWNER_ID.fullmatch(owner_id):
+            raise ValueError("MCP 사용자 식별자가 올바르지 않습니다.")
 
         analysis_id = uuid.uuid4().hex
-        run_dir = (self.output_root / analysis_id).resolve()
-        run_dir.mkdir(parents=True, exist_ok=False)
+        owner_root = self.output_root / owner_id if owner_id else self.output_root
+        run_dir = (owner_root / analysis_id).resolve()
+        try:
+            run_dir.mkdir(parents=True, exist_ok=False)
+        except OSError as error:
+            raise RuntimeError(
+                "MCP 분석 결과 저장 폴더를 만들 수 없습니다."
+            ) from error
         csv_path = run_dir / "duckdb_result.csv"
         _write_csv(csv_path, columns, rows)
 
-        chart_columns, chart_rows = _chart_input(columns, rows)
+        chart_columns, chart_rows = (
+            (columns, rows)
+            if chart_spec is not None
+            else _chart_input(columns, rows)
+        )
         chart_csv_path = csv_path
         if chart_columns != columns or chart_rows != rows:
             chart_csv_path = run_dir / "chart_input.csv"
@@ -80,17 +243,13 @@ class McpAnalysisService:
             "--title",
             question,
         ]
+        if chart_spec is not None:
+            command.extend([
+                "--spec-json",
+                json.dumps(chart_spec, ensure_ascii=False),
+            ])
         try:
-            completed = self.runner(
-                command,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-                timeout=180,
-                check=False,
-            )
+            completed = self._run(command, timeout=180)
         except OSError as error:
             raise RuntimeError(
                 "MCP 전용 환경을 실행할 수 없습니다. scripts/setup_mcp.ps1을 먼저 실행하세요."
@@ -136,10 +295,18 @@ class McpAnalysisService:
         payload.pop("output_path", None)
         return payload
 
-    def asset(self, analysis_id: str, name: str) -> Path | None:
+    def asset(
+        self,
+        analysis_id: str,
+        name: str,
+        owner_id: str | None = None,
+    ) -> Path | None:
         if not analysis_id.isalnum() or Path(name).name != name:
             return None
-        run_dir = (self.output_root / analysis_id).resolve()
+        if owner_id and not SAFE_OWNER_ID.fullmatch(owner_id):
+            return None
+        owner_root = self.output_root / owner_id if owner_id else self.output_root
+        run_dir = (owner_root / analysis_id).resolve()
         candidate = (run_dir / name).resolve()
         if run_dir not in candidate.parents or not candidate.is_file():
             return None

@@ -189,6 +189,22 @@ button { color: inherit; }
 .mcp-analysis-trigger { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; color: #fff; background: linear-gradient(135deg,#123866,#277ed6); border: 1px solid #1b65ad; border-radius: 8px; box-shadow: 0 6px 16px rgba(20,82,148,.16); font-size: 9px; font-weight: 700; transition: .2s ease; }
 .mcp-analysis-trigger:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 20px rgba(20,82,148,.24); }
 .mcp-analysis-trigger:disabled { opacity: .65; cursor: wait; }
+.mcp-settings-trigger { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; color: #205d95; background: #f7fbff; border: 1px solid #c9dff2; border-radius: 8px; font-size: 9px; font-weight: 700; transition: .2s ease; }
+.mcp-settings-trigger:hover:not(:disabled),.mcp-settings-trigger.active { color: #fff; background: #246fba; border-color: #246fba; }
+.mcp-chart-builder { margin: 2px 0 14px; padding: 16px; background: linear-gradient(145deg,#fbfdff 0%,#f1f7fd 100%); border: 1px solid #bfd7ed; border-radius: 14px; box-shadow: 0 14px 34px rgba(28,80,131,.1); }
+.mcp-chart-builder > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.mcp-chart-builder > header small,.mcp-chart-builder > header strong { display: block; }
+.mcp-chart-builder > header small { color: #527aa3; font-size: 11px; font-weight: 700; letter-spacing: .11em; }
+.mcp-chart-builder > header strong { margin-top: 4px; color: #143d65; font-size: 16px; line-height: 1.5; }
+.mcp-chart-builder > header button { display: grid; width: 32px; height: 32px; padding: 0; place-items: center; color: #4e6f8d; background: #fff; border: 1px solid #d5e4f1; border-radius: 8px; }
+.mcp-chart-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 12px; }
+.mcp-chart-fields label { display: grid; gap: 6px; color: #365b7d; font-size: 14px; font-weight: 700; line-height: 1.5; }
+.mcp-chart-fields select { width: 100%; min-width: 0; height: 42px; padding: 0 34px 0 11px; color: #153e64; background: #fff; border: 1px solid #c7dced; border-radius: 9px; font: 400 14px/1.5 "Pretendard GOV",sans-serif; }
+.mcp-chart-fields select:focus { outline: 2px solid rgba(37,118,195,.22); border-color: #4b94d5; }
+.mcp-chart-builder > footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; }
+.mcp-chart-builder > footer p { margin: 0; color: #607d98; font-size: 13px; line-height: 1.6; }
+.mcp-chart-builder > footer button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 7px; min-height: 40px; padding: 8px 14px; color: #fff; background: #175b9c; border: 1px solid #175b9c; border-radius: 9px; font-size: 14px; font-weight: 700; }
+.mcp-chart-builder > footer button:disabled { opacity: .48; cursor: not-allowed; }
 .mcp-analysis-result { margin: 2px 0 16px; padding: 13px; background: #fff; border: 1px solid #cbdff4; border-radius: 12px; box-shadow: 0 12px 30px rgba(27,75,130,.1); }
 .mcp-analysis-result header { display: flex; align-items: center; gap: 8px; margin-bottom: 11px; }
 .mcp-analysis-result header > span { width: 29px; height: 29px; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg,#153d6e,#2f8cf1); border-radius: 8px; }

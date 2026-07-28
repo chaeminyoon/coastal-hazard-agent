@@ -1032,6 +1032,84 @@ describe("coastal chat workspace", () => {
     }));
   });
 
+  it("lets the user choose a chart and its axes for MCP analysis", async () => {
+    let mcpPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "강우와 위험도의 관계를 보여줘",
+        region: "부산광역시 수영구",
+        answer: "강우와 위험도 원자료를 조회했습니다.",
+        queries: ["SELECT ADM_NM, rain, risk FROM grid"],
+        results: [{
+          columns: ["지역", "강우", "위험도"],
+          rows: [["민락동", 20.5, 4.2], ["광안동", 12.1, 3.1]],
+        }],
+        grounded: true,
+      });
+      if (url === "/api/mcp/analyze") {
+        mcpPayload = JSON.parse(String(init?.body));
+        return response({
+          analysis_id: "analysis-custom",
+          chart: "scatter",
+          columns: ["강우", "위험도", "지역"],
+          reason: "사용자 지정 산점도입니다.",
+          chart_url: "/api/mcp/analyses/analysis-custom/assets/scatter.png",
+          charts: [{
+            chart: "scatter",
+            columns: ["강우", "위험도", "지역"],
+            reason: "사용자 지정 산점도입니다.",
+            chart_url: "/api/mcp/analyses/analysis-custom/assets/scatter.png",
+          }],
+          tool_calls: ["plot_scatter"],
+          tools_available: 60,
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "강우와 위험도의 관계를 보여줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "MCP 시각화 직접 설정" }));
+
+    const settings = screen.getByRole("group", { name: "MCP 시각화 설정" });
+    fireEvent.change(within(settings).getByLabelText("그래프 유형"), {
+      target: { value: "scatter" },
+    });
+    fireEvent.change(within(settings).getByLabelText("Y축"), {
+      target: { value: "위험도" },
+    });
+    fireEvent.change(within(settings).getByLabelText("그룹"), {
+      target: { value: "지역" },
+    });
+    fireEvent.click(within(settings).getByRole("button", { name: "선택한 그래프 생성" }));
+
+    await waitFor(() => expect(mcpPayload).toEqual({
+      question: "강우와 위험도의 관계를 보여줘",
+      columns: ["강우", "위험도", "지역"],
+      rows: [[20.5, 4.2, "민락동"], [12.1, 3.1, "광안동"]],
+      chart_spec: {
+        chart: "scatter",
+        x_column: "강우",
+        y_column: "위험도",
+        group_column: "지역",
+        aggregation: "mean",
+        top_n: 20,
+        bins: 10,
+        normalize: false,
+        x_label: "강우 (mm/h)",
+        y_label: "위험도",
+      },
+    }));
+    expect(await screen.findByRole("img", { name: "MCP 산점도" })).toBeInTheDocument();
+  });
+
   it("adds a grounded query result to the next report", async () => {
     let reportPayload: Record<string, unknown> | null = null;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {

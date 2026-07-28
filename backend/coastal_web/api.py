@@ -51,10 +51,37 @@ class ComparisonRequest(BaseModel):
     regions: list[str] = Field(min_length=2, max_length=4)
 
 
+class McpChartSpec(BaseModel):
+    chart: Literal[
+        "bar",
+        "stacked_bar",
+        "line",
+        "area",
+        "scatter",
+        "histogram",
+        "boxplot",
+        "violin",
+        "correlation_heatmap",
+        "pivot_heatmap",
+    ]
+    x_column: str | None = Field(default=None, max_length=100)
+    y_column: str | None = Field(default=None, max_length=100)
+    group_column: str | None = Field(default=None, max_length=100)
+    stack_column: str | None = Field(default=None, max_length=100)
+    columns: list[str] = Field(default_factory=list, max_length=20)
+    aggregation: Literal["mean", "sum", "count", "min", "max", "median"] = "mean"
+    top_n: int = Field(default=20, ge=1, le=50)
+    bins: int = Field(default=10, ge=5, le=50)
+    normalize: bool = False
+    x_label: str | None = Field(default=None, max_length=150)
+    y_label: str | None = Field(default=None, max_length=150)
+
+
 class McpAnalysisRequest(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     columns: list[str] = Field(min_length=1, max_length=50)
     rows: list[list[Any]] = Field(min_length=1, max_length=2000)
+    chart_spec: McpChartSpec | None = None
 
 
 class ReportResultTable(BaseModel):
@@ -158,7 +185,11 @@ def _preview_markdown(markdown: str, job_id: str) -> str:
     )
 
 
-def _runtime_readiness(settings, database_engine=None) -> dict[str, bool]:
+def _runtime_readiness(
+    settings,
+    database_engine=None,
+    mcp_service=None,
+) -> dict[str, bool]:
     checks = dict(settings.readiness_checks())
     if database_engine is not None:
         try:
@@ -180,6 +211,8 @@ def _runtime_readiness(settings, database_engine=None) -> dict[str, bool]:
             checks["redis"] = bool(redis.ping())
         except Exception:
             checks["redis"] = False
+    if mcp_service is not None and hasattr(mcp_service, "readiness_checks"):
+        checks.update(mcp_service.readiness_checks())
     return checks
 
 
@@ -233,7 +266,9 @@ def create_app(
             export_root=spatial_root,
             annotation_root=settings.artifact_root / "annotations",
         )
-        mcp_service = mcp_service or McpAnalysisService()
+        mcp_service = mcp_service or McpAnalysisService(
+            output_root=settings.artifact_root / "mcp",
+        )
         history_service = history_service or (
             DatabaseHistoryService(database_engine)
             if database_engine is not None
@@ -468,7 +503,7 @@ def create_app(
 
     @app.get("/health/ready", include_in_schema=False)
     def health_ready(response: Response):
-        checks = _runtime_readiness(settings, database_engine)
+        checks = _runtime_readiness(settings, database_engine, app.state.mcp_service)
         ready = all(checks.values())
         if not ready:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -568,10 +603,17 @@ def create_app(
     @app.post("/api/mcp/analyze")
     def mcp_analyze(request: McpAnalysisRequest, http_request: Request):
         try:
+            owner_options = (
+                {"owner_id": http_request.state.user["id"]}
+                if getattr(app.state.history_service, "user_scoped", False)
+                else {}
+            )
             result = app.state.mcp_service.analyze(
                 request.question,
                 request.columns,
                 request.rows,
+                request.chart_spec.model_dump() if request.chart_spec else None,
+                **owner_options,
             )
             app.state.history_service.record(
                 kind="mcp",
@@ -589,8 +631,13 @@ def create_app(
             raise HTTPException(status_code=503, detail=str(error))
 
     @app.get("/api/mcp/analyses/{analysis_id}/assets/{name}")
-    def mcp_analysis_asset(analysis_id: str, name: str):
-        path = app.state.mcp_service.asset(analysis_id, name)
+    def mcp_analysis_asset(analysis_id: str, name: str, request: Request):
+        owner_options = (
+            {"owner_id": request.state.user["id"]}
+            if getattr(app.state.history_service, "user_scoped", False)
+            else {}
+        )
+        path = app.state.mcp_service.asset(analysis_id, name, **owner_options)
         if path is None:
             raise HTTPException(status_code=404, detail="MCP 분석 이미지를 찾을 수 없습니다.")
         return FileResponse(path)

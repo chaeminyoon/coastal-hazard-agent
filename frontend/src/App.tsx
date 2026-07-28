@@ -41,6 +41,7 @@ import {
   ConversationSession,
   ConversationSummary,
   McpAnalysisResult,
+  McpChartSpec,
   QueryResult,
   Region,
   ReportJob,
@@ -164,6 +165,55 @@ function mcpChartTable(table: QueryResult["results"][number]) {
   return {
     columns: selectedIndexes.map((index) => table.columns[index]),
     rows: table.rows.map((row) => selectedIndexes.map((index) => row[index])),
+  };
+}
+
+const MCP_COLUMN_UNITS: Record<string, string> = {
+  강우: "mm/h",
+  강풍: "m/s",
+  파랑: "m",
+  해일: "m",
+  "해수면 상승": "mm/yr",
+  인구: "명",
+  고령인구: "명",
+  건물: "m²",
+  도로: "m²",
+  농경지: "m²",
+  시설재배: "m²",
+  양식장: "m²",
+  "어항·항만": "m²",
+  위험시설물: "개",
+  문화재: "개",
+  대피소: "명",
+};
+
+function mcpAxisLabel(column?: string) {
+  if (!column) return undefined;
+  const exactUnit = MCP_COLUMN_UNITS[column];
+  if (exactUnit) return `${column} (${exactUnit})`;
+  if (/(비율|pct|ratio)/i.test(column)) return `${column} (%)`;
+  if (/(격자.*수|^cnt|count)/i.test(column)) return `${column} (개)`;
+  if (/(등급|grade)/i.test(column)) return `${column} (등급)`;
+  return column;
+}
+
+function mcpCustomTable(
+  table: QueryResult["results"][number],
+  spec: McpChartSpec,
+) {
+  const selected = [
+    spec.x_column,
+    spec.y_column,
+    spec.group_column,
+    spec.stack_column,
+    ...(spec.columns || []),
+  ].filter((column, index, items): column is string => (
+    Boolean(column) && items.indexOf(column) === index
+  ));
+  const indexes = selected.map((column) => table.columns.indexOf(column));
+  return {
+    columns: selected,
+    rows: table.rows.map((row) => indexes.map((index) => row[index])),
   };
 }
 
@@ -1351,25 +1401,75 @@ function QueryMessage({
   const [selectedMcpChart, setSelectedMcpChart] = useState(0);
   const [mcpLoading, setMcpLoading] = useState(false);
   const [mcpError, setMcpError] = useState("");
+  const [mcpSettingsOpen, setMcpSettingsOpen] = useState(false);
+  const tableColumns = table?.columns || [];
+  const numericColumns = table
+    ? table.columns.filter((_, index) => table.rows.some((row) => (
+      typeof row[index] === "number" && Number.isFinite(row[index])
+    )))
+    : [];
+  const categoryColumns = tableColumns.filter((column) => !numericColumns.includes(column));
+  const [customChart, setCustomChart] = useState<McpChartSpec["chart"]>("bar");
+  const [customX, setCustomX] = useState(categoryColumns[0] || tableColumns[0] || "");
+  const [customY, setCustomY] = useState(numericColumns[0] || "");
+  const [customGroup, setCustomGroup] = useState("");
+  const [customAggregation, setCustomAggregation] = useState<
+    NonNullable<McpChartSpec["aggregation"]>
+  >("mean");
+  const numericXRequired = ["scatter", "histogram", "correlation_heatmap"].includes(
+    customChart,
+  );
+  const customXOptions = numericXRequired ? numericColumns : tableColumns;
+  const customGroupRequired = ["stacked_bar", "pivot_heatmap"].includes(customChart);
 
-  const runMcpAnalysis = async () => {
+  const runMcpAnalysis = async (chartSpec?: McpChartSpec) => {
     if (!table || mcpLoading) return;
     setMcpLoading(true);
     setMcpError("");
     try {
-      const chartTable = mcpChartTable(table);
+      const chartTable = chartSpec
+        ? mcpCustomTable(table, chartSpec)
+        : mcpChartTable(table);
       const analysis = await api.mcpAnalyze({
         question: result.question,
         columns: chartTable.columns,
         rows: chartTable.rows,
+        ...(chartSpec ? { chart_spec: chartSpec } : {}),
       });
       setMcpAnalysis(analysis);
       setSelectedMcpChart(0);
+      if (chartSpec) setMcpSettingsOpen(false);
     } catch (error) {
       setMcpError(error instanceof Error ? error.message : "MCP 분석에 실패했습니다.");
     } finally {
       setMcpLoading(false);
     }
+  };
+
+  const runCustomMcpAnalysis = () => {
+    const groupColumn = customGroup || undefined;
+    const spec: McpChartSpec = {
+      chart: customChart,
+      aggregation: customAggregation,
+      top_n: 20,
+      bins: 10,
+      normalize: false,
+    };
+    if (customChart === "correlation_heatmap") {
+      spec.columns = [customX, customY].filter(Boolean);
+    } else if (customChart === "histogram") {
+      spec.x_column = customX;
+    } else {
+      spec.x_column = customX || undefined;
+      spec.y_column = customY || undefined;
+      if (customChart === "stacked_bar") spec.stack_column = groupColumn;
+      else if (["line", "area", "scatter", "pivot_heatmap"].includes(customChart)) {
+        spec.group_column = groupColumn;
+      }
+    }
+    spec.x_label = mcpAxisLabel(spec.x_column);
+    spec.y_label = mcpAxisLabel(spec.y_column);
+    void runMcpAnalysis(spec);
   };
 
   const mcpCharts = mcpAnalysis
@@ -1404,12 +1504,131 @@ function QueryMessage({
         className="mcp-analysis-trigger"
         aria-label="MCP 고급 분석"
         disabled={mcpLoading}
-        onClick={runMcpAnalysis}
+        onClick={() => void runMcpAnalysis()}
       >
         <Sparkles size={14} />
         {mcpLoading ? "MCP 분석 중…" : "MCP 고급 분석"}
       </button>}
+      {table && <button
+        className={`mcp-settings-trigger ${mcpSettingsOpen ? "active" : ""}`}
+        aria-label="MCP 시각화 직접 설정"
+        disabled={mcpLoading}
+        onClick={() => setMcpSettingsOpen((open) => !open)}
+      >
+        <FileChartColumn size={14} />
+        직접 설정
+      </button>}
     </div>
+    {table && mcpSettingsOpen && <section
+      className="mcp-chart-builder"
+      role="group"
+      aria-label="MCP 시각화 설정"
+    >
+      <header>
+        <div>
+          <small>CUSTOM VISUALIZATION</small>
+          <strong>조회 열로 그래프 설계</strong>
+        </div>
+        <button
+          type="button"
+          aria-label="MCP 시각화 설정 닫기"
+          onClick={() => setMcpSettingsOpen(false)}
+        ><X size={16} /></button>
+      </header>
+      <div className="mcp-chart-fields">
+        <label>
+          <span>그래프 유형</span>
+          <select
+            aria-label="그래프 유형"
+            value={customChart}
+            onChange={(event) => {
+              const nextChart = event.target.value as McpChartSpec["chart"];
+              setCustomChart(nextChart);
+              if (
+                ["scatter", "histogram", "correlation_heatmap"].includes(nextChart)
+                && !numericColumns.includes(customX)
+              ) {
+                setCustomX(numericColumns[0] || "");
+              }
+            }}
+          >
+            <option value="bar">막대</option>
+            <option value="stacked_bar">누적 막대</option>
+            <option value="line">선</option>
+            <option value="area">영역</option>
+            <option value="scatter">산점도</option>
+            <option value="histogram">히스토그램</option>
+            <option value="boxplot">상자수염</option>
+            <option value="violin">바이올린</option>
+            <option value="correlation_heatmap">상관관계 히트맵</option>
+            <option value="pivot_heatmap">피벗 히트맵</option>
+          </select>
+        </label>
+        <label>
+          <span>X축</span>
+          <select
+            aria-label="X축"
+            value={customX}
+            onChange={(event) => setCustomX(event.target.value)}
+          >
+            {customXOptions.map((column) => (
+              <option key={column} value={column}>{column}</option>
+            ))}
+          </select>
+        </label>
+        {customChart !== "histogram" && <label>
+          <span>Y축</span>
+          <select
+            aria-label="Y축"
+            value={customY}
+            onChange={(event) => setCustomY(event.target.value)}
+          >
+            {numericColumns.map((column) => <option key={column} value={column}>{column}</option>)}
+          </select>
+        </label>}
+        {["stacked_bar", "line", "area", "scatter", "pivot_heatmap"].includes(customChart) && <label>
+          <span>그룹</span>
+          <select
+            aria-label="그룹"
+            value={customGroup}
+            onChange={(event) => setCustomGroup(event.target.value)}
+          >
+            <option value="">선택 안 함</option>
+            {tableColumns.map((column) => <option key={column} value={column}>{column}</option>)}
+          </select>
+        </label>}
+        {["bar", "stacked_bar", "line", "area", "pivot_heatmap"].includes(customChart) && <label>
+          <span>집계</span>
+          <select
+            aria-label="집계"
+            value={customAggregation}
+            onChange={(event) => setCustomAggregation(
+              event.target.value as NonNullable<McpChartSpec["aggregation"]>,
+            )}
+          >
+            <option value="mean">평균</option>
+            <option value="sum">합계</option>
+            <option value="count">개수</option>
+            <option value="min">최솟값</option>
+            <option value="max">최댓값</option>
+            <option value="median">중앙값</option>
+          </select>
+        </label>}
+      </div>
+      <footer>
+        <p>축 제목에는 원자료 단위가 자동으로 함께 표기됩니다.</p>
+        <button
+          type="button"
+          disabled={mcpLoading || !customX || (
+            customChart !== "histogram" && customChart !== "correlation_heatmap" && !customY
+          ) || (customGroupRequired && !customGroup)}
+          onClick={runCustomMcpAnalysis}
+        >
+          <Sparkles size={14} />
+          선택한 그래프 생성
+        </button>
+      </footer>
+    </section>}
     {mcpError && <p className="mcp-analysis-error">{mcpError}</p>}
     {mcpAnalysis && <section className="mcp-analysis-result">
       <header>

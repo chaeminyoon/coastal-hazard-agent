@@ -1,6 +1,9 @@
 import json
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from coastal_web.mcp_analysis import McpAnalysisService
 
@@ -148,3 +151,183 @@ def test_mcp_analysis_rejects_output_outside_run_directory(tmp_path):
         assert "출력 경로" in str(error)
     else:
         raise AssertionError("run directory 밖의 MCP 출력이 허용되었습니다.")
+
+
+def test_mcp_analysis_uses_current_interpreter_when_dedicated_runtime_is_absent(
+    monkeypatch,
+):
+    monkeypatch.delenv("COASTAL_MCP_PYTHON", raising=False)
+
+    service = McpAnalysisService()
+
+    assert service.python_path == Path(sys.executable)
+
+
+def test_mcp_analysis_reports_unwritable_output_root_as_runtime_error(tmp_path):
+    blocked = tmp_path / "blocked"
+    blocked.write_text("file", encoding="utf-8")
+    service = McpAnalysisService(
+        python_path=sys.executable,
+        output_root=blocked,
+    )
+
+    with pytest.raises(RuntimeError, match="저장 폴더"):
+        service.analyze("분석해줘", ["score"], [[72.5]])
+
+
+def test_mcp_analysis_forwards_validated_custom_chart_spec(tmp_path):
+    calls = []
+
+    def runner(command, **kwargs):
+        calls.append((command, kwargs))
+        output_dir = Path(command[command.index("--output-dir") + 1])
+        chart_path = output_dir / "scatter_rain_risk.png"
+        chart_path.write_bytes(b"png")
+        payload = {
+            "chart": "scatter",
+            "columns": ["강우", "위험도", "지역"],
+            "reason": "사용자 지정 산점도입니다.",
+            "output_path": str(chart_path),
+            "tool_calls": ["plot_scatter"],
+            "tools_available": 60,
+        }
+        return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+
+    service = McpAnalysisService(
+        python_path=sys.executable,
+        output_root=tmp_path / "analyses",
+        runner=runner,
+    )
+    result = service.analyze(
+        "강우와 위험도의 관계를 보여줘",
+        ["강우", "위험도", "지역"],
+        [[20.5, 4.2, "민락동"], [12.1, 3.1, "광안동"]],
+        chart_spec={
+            "chart": "scatter",
+            "x_column": "강우",
+            "y_column": "위험도",
+            "group_column": "지역",
+            "x_label": "강우 (mm/h)",
+            "y_label": "위험도",
+        },
+    )
+
+    command, _ = calls[0]
+    assert "--spec-json" in command
+    spec = json.loads(command[command.index("--spec-json") + 1])
+    assert spec == {
+        "chart": "scatter",
+        "x_column": "강우",
+        "y_column": "위험도",
+        "group_column": "지역",
+        "x_label": "강우 (mm/h)",
+        "y_label": "위험도",
+    }
+    assert result["chart"] == "scatter"
+
+
+def test_mcp_analysis_rejects_chart_columns_outside_result(tmp_path):
+    service = McpAnalysisService(
+        python_path=sys.executable,
+        output_root=tmp_path / "analyses",
+    )
+
+    with pytest.raises(ValueError, match="조회 결과에 없는 열"):
+        service.analyze(
+            "산점도로 보여줘",
+            ["강우", "위험도"],
+            [[20.5, 4.2]],
+            chart_spec={
+                "chart": "scatter",
+                "x_column": "강우",
+                "y_column": "존재하지않음",
+            },
+        )
+
+
+def test_mcp_analysis_scopes_assets_to_owner(tmp_path):
+    def runner(command, **kwargs):
+        output_dir = Path(command[command.index("--output-dir") + 1])
+        chart_path = output_dir / "bar.png"
+        chart_path.write_bytes(b"png")
+        payload = {
+            "chart": "bar",
+            "columns": ["지역", "위험도"],
+            "reason": "비교",
+            "output_path": str(chart_path),
+            "tool_calls": ["plot_bar"],
+            "tools_available": 60,
+        }
+        return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+
+    service = McpAnalysisService(
+        python_path=sys.executable,
+        output_root=tmp_path / "analyses",
+        runner=runner,
+    )
+    result = service.analyze(
+        "비교해줘",
+        ["지역", "위험도"],
+        [["수영구", 72.5]],
+        owner_id="user-1",
+    )
+
+    assert service.asset(
+        result["analysis_id"],
+        "bar.png",
+        owner_id="user-1",
+    ).read_bytes() == b"png"
+    assert service.asset(
+        result["analysis_id"],
+        "bar.png",
+        owner_id="user-2",
+    ) is None
+
+
+def test_mcp_analysis_rejects_unsafe_owner_id(tmp_path):
+    service = McpAnalysisService(
+        python_path=sys.executable,
+        output_root=tmp_path / "analyses",
+    )
+
+    with pytest.raises(ValueError, match="사용자 식별자"):
+        service.analyze(
+            "비교해줘",
+            ["지역", "위험도"],
+            [["수영구", 72.5]],
+            owner_id="../other-user",
+        )
+
+
+def test_mcp_readiness_checks_runtime_once_without_forwarding_secrets(
+    tmp_path,
+    monkeypatch,
+):
+    calls = []
+    monkeypatch.setenv("COASTAL_DATABASE_URL", "secret-database-url")
+
+    def runner(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            json.dumps({"ready": True, "tools_available": 60}),
+            "",
+        )
+
+    service = McpAnalysisService(
+        python_path=sys.executable,
+        output_root=tmp_path / "analyses",
+        runner=runner,
+    )
+
+    assert service.readiness_checks() == {
+        "mcp_output_root": True,
+        "mcp_runtime": True,
+    }
+    assert service.readiness_checks()["mcp_runtime"] is True
+    assert len(calls) == 1
+    command, kwargs = calls[0]
+    assert "--check" in command
+    assert kwargs["env"]["MCP_FONT_FAMILY"] == "Pretendard GOV"
+    assert "COASTAL_DATABASE_URL" not in kwargs["env"]

@@ -8,6 +8,7 @@ x-app-environment: &app-environment
   COASTAL_REDIS_URL: ${COASTAL_REDIS_URL:?COASTAL_REDIS_URL is required}
   COASTAL_SESSION_SECRET: ${COASTAL_SESSION_SECRET:?COASTAL_SESSION_SECRET is required}
   COASTAL_ALLOWED_ORIGINS: ${COASTAL_ALLOWED_ORIGINS:-http://localhost:8080}
+  MCP_FONT_FAMILY: ${MCP_FONT_FAMILY:-Pretendard GOV}
 
 x-app-base: &app-base
   build:
