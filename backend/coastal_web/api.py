@@ -27,7 +27,6 @@ class SpatialAnalysisContextRequest(BaseModel):
         max_length=5,
     )
     geometry: dict[str, Any]
-    ftr_ids: list[str] | None = Field(default=None, max_length=5000)
 
 
 class AnalysisContextRequest(BaseModel):
@@ -73,6 +72,8 @@ class ReportMaterial(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     answer: str = Field(min_length=1, max_length=5000)
     region: str | None = Field(default=None, max_length=100)
+    grounded: Literal[True]
+    scope: dict[str, Any] | None = None
     queries: list[str] = Field(default_factory=list, max_length=10)
     results: list[ReportResultTable] = Field(default_factory=list, max_length=10)
     spatial_image: SpatialImageReference | None = None
@@ -489,30 +490,29 @@ def create_app(
         )
         selection = (analysis_context or {}).get("selection")
         if selection:
-            captured_ids = selection.get("ftr_ids")
-            if captured_ids is not None:
-                analysis_context["selected_ftr_ids"] = captured_ids
-            else:
-                try:
-                    spatial_result = app.state.spatial_service.analyze_selection(
-                        request.region or analysis_context.get("region"),
-                        selection["geometry"],
-                        selection["grades"],
-                        selection["metric"],
-                    )
-                except ValueError as error:
-                    raise HTTPException(status_code=400, detail=str(error))
-                analysis_context["selected_ftr_ids"] = spatial_result.get(
-                    "selected_ftr_ids",
-                    [],
+            try:
+                spatial_result = app.state.spatial_service.analyze_selection(
+                    request.region or analysis_context.get("region"),
+                    selection["geometry"],
+                    selection["grades"],
+                    selection["metric"],
                 )
-        result = app.state.query_service.ask(
-            request.question,
-            region=request.region,
-            scope=request.scope,
-            history=[item.model_dump() for item in request.history],
-            analysis_context=analysis_context,
-        )
+            except ValueError as error:
+                raise HTTPException(status_code=400, detail=str(error))
+            analysis_context["selected_ftr_ids"] = spatial_result.get(
+                "selected_ftr_ids",
+                [],
+            )
+        try:
+            result = app.state.query_service.ask(
+                request.question,
+                region=request.region,
+                scope=request.scope,
+                history=[item.model_dump() for item in request.history],
+                analysis_context=analysis_context,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
         app.state.history_service.record(
             kind="query",
             title=request.question,
@@ -520,9 +520,26 @@ def create_app(
             status="completed",
             summary=result.get("answer", ""),
             query_count=len(result.get("queries") or []),
+            grounded=bool(result.get("grounded")),
             **history_options(http_request),
             **(
-                {"queries": result.get("queries") or []}
+                {
+                    "queries": [
+                        {
+                            "sql": sql,
+                            "row_count": len(
+                                ((result.get("results") or [])[position]).get(
+                                    "rows",
+                                    [],
+                                )
+                            )
+                            if position < len(result.get("results") or [])
+                            else None,
+                            "success": True,
+                        }
+                        for position, sql in enumerate(result.get("queries") or [])
+                    ]
+                }
                 if getattr(app.state.history_service, "user_scoped", False)
                 else {}
             ),

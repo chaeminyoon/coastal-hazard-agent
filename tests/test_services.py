@@ -7,7 +7,11 @@ import pytest
 WEB_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WEB_ROOT / "backend"))
 
-from coastal_web.services import QueryService, ReportManager  # noqa: E402
+from coastal_web.services import (  # noqa: E402
+    QueryService,
+    ReportManager,
+    _SelectionScopedEngine,
+)
 
 
 class FakeEngine:
@@ -70,6 +74,190 @@ def test_query_service_returns_regions_and_raw_query_results():
     assert response["results"] == [
         {"columns": ["지역", "고위험비율"], "rows": [["남천2동", 21.4]]}
     ]
+
+
+def test_query_service_exposes_selected_and_region_scopes_without_leaking_selection_id():
+    class ScopedEngine:
+        def __init__(self):
+            self.executed = []
+            self.selected_ids = []
+
+        def validate(self, sql):
+            return sql.strip()
+
+        def register_selection(self, ftr_ids):
+            self.selected_ids = list(ftr_ids)
+
+        def run(self, sql, limit=200):
+            self.executed.append(sql)
+            return ["selected_count", "region_count"], [(2, 443)]
+
+        def schema_doc(self):
+            return "table grid"
+
+    engine = ScopedEngine()
+    captured = {}
+
+    def fake_ask(question, engine):
+        captured["question"] = question
+        captured["schema"] = engine.schema_doc()
+        sql = (
+            "SELECT (SELECT COUNT(*) FROM selected_grid) AS selected_count, "
+            "(SELECT COUNT(*) FROM grid WHERE \"SGG_NM\" = '수영구') AS region_count"
+        )
+        engine.run(sql)
+        return {
+            "answer": "선택 격자는 2개이고 지역 전체는 443개입니다.",
+            "queries": [engine.validate(sql)],
+            "grounded": True,
+        }
+
+    service = QueryService(engine_factory=lambda: engine, ask_fn=fake_ask)
+    result = service.ask(
+        "선택한 영역을 지역 전체와 비교해줘",
+        region="부산광역시 수영구",
+        analysis_context={
+            "region": "부산광역시 수영구",
+            "grades": ["4", "5"],
+            "comparison_regions": [],
+            "selection": {"id": "selection-1", "metric": "overall", "grades": []},
+            "selected_ftr_ids": ["G1", "G2"],
+        },
+    )
+
+    assert result["scope"] == {
+        "type": "spatial_selection",
+        "selection_id": "selection-1",
+        "selected_count": 2,
+    }
+    assert result["scope_valid"] is True
+    assert result["grounded"] is True
+    assert len(result["queries"]) == 1
+    assert "FROM selected_grid" in result["queries"][0]
+    assert "FROM grid" in result["queries"][0]
+    assert "selection-1" not in captured["question"]
+    assert "selection-1" not in captured["schema"]
+    assert engine.selected_ids == ["G1", "G2"]
+
+
+def test_selection_engine_rejects_selection_id_as_a_data_value():
+    class Engine:
+        def validate(self, sql):
+            return sql.strip()
+
+        def register_selection(self, _ftr_ids):
+            return None
+
+        def schema_doc(self):
+            return "table grid"
+
+    engine = _SelectionScopedEngine(Engine(), "6acd17209339", ["G1"])
+
+    with pytest.raises(ValueError, match="선택 영역 ID"):
+        engine.validate(
+            "SELECT COUNT(*) FROM selected_grid "
+            "WHERE \"FTR_IDN_C\" = '6acd17209339'"
+        )
+
+
+def test_query_service_rejects_empty_selected_feature_ids():
+    service = QueryService(engine_factory=FakeEngine, ask_fn=lambda *_args, **_kwargs: {})
+
+    with pytest.raises(ValueError, match="교차하는 격자"):
+        service.ask(
+            "선택한 영역을 분석해줘",
+            region="부산광역시 수영구",
+            analysis_context={
+                "region": "부산광역시 수영구",
+                "grades": [],
+                "comparison_regions": [],
+                "selection": {"id": "selection-1", "metric": "overall", "grades": []},
+                "selected_ftr_ids": [],
+            },
+        )
+
+
+def test_query_service_withholds_selection_comparison_when_full_scope_is_missing():
+    class Engine:
+        def validate(self, sql):
+            return sql.strip()
+
+        def register_selection(self, _ftr_ids):
+            return None
+
+        def run(self, _sql, limit=200):
+            return ["selected_avg"], [(50.5,)]
+
+        def schema_doc(self):
+            return "table grid"
+
+    service = QueryService(
+        engine_factory=Engine,
+        ask_fn=lambda *_args, **_kwargs: {
+            "answer": "선택 영역 평균은 50.5명입니다.",
+            "queries": ["SELECT AVG(elderly) AS selected_avg FROM selected_grid"],
+            "grounded": True,
+        },
+    )
+
+    result = service.ask(
+        "이 영역의 고령인구 평균과 지역 전체 평균을 비교해줘",
+        region="부산광역시 수영구",
+        analysis_context={
+            "region": "부산광역시 수영구",
+            "grades": [],
+            "comparison_regions": [],
+            "selection": {"id": "selection-1", "metric": "overall", "grades": []},
+            "selected_ftr_ids": ["G1", "G2"],
+        },
+    )
+
+    assert result["scope_valid"] is False
+    assert result["grounded"] is False
+    assert "비교 범위를 함께 조회하지 못해" in result["answer"]
+
+
+def test_query_service_withholds_unbounded_region_baseline_for_selection_comparison():
+    class Engine:
+        def validate(self, sql):
+            return sql.strip()
+
+        def register_selection(self, _ftr_ids):
+            return None
+
+        def run(self, _sql, limit=200):
+            return ["selected_avg", "region_avg"], [(50.5, 49.9)]
+
+        def schema_doc(self):
+            return "table grid"
+
+    service = QueryService(
+        engine_factory=Engine,
+        ask_fn=lambda *_args, **_kwargs: {
+            "answer": "선택 영역 평균은 50.5명이고 전체 평균은 49.9명입니다.",
+            "queries": [
+                "SELECT "
+                "(SELECT AVG(elderly) FROM selected_grid) AS selected_avg, "
+                "(SELECT AVG(elderly) FROM grid) AS region_avg"
+            ],
+            "grounded": True,
+        },
+    )
+
+    result = service.ask(
+        "이 영역의 고령인구 평균과 지역 전체 평균을 비교해줘",
+        region="부산광역시 수영구",
+        analysis_context={
+            "region": "부산광역시 수영구",
+            "grades": [],
+            "comparison_regions": [],
+            "selection": {"id": "selection-1", "metric": "overall", "grades": []},
+            "selected_ftr_ids": ["G1", "G2"],
+        },
+    )
+
+    assert result["scope_valid"] is False
+    assert result["grounded"] is False
 
 
 def test_query_service_compares_regions_with_the_same_duckdb_metrics():

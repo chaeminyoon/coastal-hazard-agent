@@ -23,7 +23,7 @@ export type AnalysisContext = {
     metric: string;
     grades: string[];
     geometry: Polygon;
-    ftr_ids: string[];
+    ftr_ids?: string[];
   } | null;
 };
 
@@ -35,6 +35,7 @@ export type AnalysisHistoryEntry = {
   status: "running" | "completed" | "failed";
   summary: string;
   query_count: number;
+  grounded?: boolean | null;
   job_id: string | null;
   created_at: string;
 };
@@ -109,7 +110,12 @@ export type ComparisonResult = {
 export type ReportMaterial = Pick<
   QueryResult,
   "question" | "region" | "answer" | "queries" | "results"
-> & { source_id: string; spatial_image?: SpatialImageReference };
+> & {
+  source_id: string;
+  grounded: boolean;
+  scope?: QueryResult["scope"];
+  spatial_image?: SpatialImageReference;
+};
 
 export type SpatialImageReference = {
   image_id: string;

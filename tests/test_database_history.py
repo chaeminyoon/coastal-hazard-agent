@@ -78,7 +78,12 @@ def test_database_conversations_and_reports_are_owner_scoped():
 
 
 def test_database_history_persists_sql_and_report_materials():
-    from coastal_web.database import report_jobs, report_materials, sql_executions
+    from coastal_web.database import (
+        analysis_runs,
+        report_jobs,
+        report_materials,
+        sql_executions,
+    )
 
     service, first, _ = _service_and_users()
     service.record(
@@ -89,7 +94,12 @@ def test_database_history_persists_sql_and_report_materials():
         status="completed",
         summary="조회 완료",
         query_count=1,
-        queries=["SELECT * FROM grid LIMIT 5"],
+        grounded=True,
+        queries=[{
+            "sql": "SELECT * FROM grid LIMIT 5",
+            "row_count": 5,
+            "success": True,
+        }],
     )
     service.record(
         user_id=first["id"],
@@ -105,9 +115,13 @@ def test_database_history_persists_sql_and_report_materials():
     with service.engine.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(sql_executions)) == 1
         assert connection.scalar(select(func.count()).select_from(report_materials)) == 1
+        execution = connection.execute(select(sql_executions)).mappings().one()
+        analysis = connection.execute(select(analysis_runs)).mappings().one()
         options = connection.scalar(
             select(report_jobs.c.options).where(report_jobs.c.id == "job-with-material")
         )
+    assert execution["row_count"] == 5
+    assert analysis["grounded"] is True
     assert options["use_llm"] is True
     assert options["title"] == "보고서 작성"
 

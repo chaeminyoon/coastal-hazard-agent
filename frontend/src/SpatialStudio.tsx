@@ -462,6 +462,7 @@ function SpatialStudio({
         question: `${metric.label} 공간분석 지도`,
         answer: `${result.region}의 ${metric.label} ${gradeText} 격자 ${result.feature_count.toLocaleString()}개를 실제 GPKG로 표시한 지도입니다.`,
         region: result.region,
+        grounded: true,
         queries: [],
         results: [],
         spatial_image: {

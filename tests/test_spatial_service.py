@@ -303,6 +303,8 @@ def test_spatial_service_analyzes_custom_area_and_composite_overlap(tmp_path):
         feature["properties"]["FTR_IDN"]
         for feature in result["feature_collection"]["features"]
     ] == ["G1", "G2"]
+    assert result["selected_ftr_ids"] == ["G1", "G2"]
+    assert result["grades"] == []
     assert result["feature_collection"]["metadata"]["truncated"] is False
     assert result["analysis"]["drivers"][0] == {
         "factor": "강풍",

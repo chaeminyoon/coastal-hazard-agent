@@ -40,7 +40,14 @@ describe("coastal chat workspace", () => {
             difference_pct_point: 33.3, high_risk_range: [20, 30],
           }],
         },
-        report_material: { question: "선택 영역", answer: "분석", region: "부산광역시 수영구", queries: [], results: [] },
+        report_material: {
+          question: "선택 영역",
+          answer: "분석",
+          region: "부산광역시 수영구",
+          grounded: true,
+          queries: [],
+          results: [],
+        },
       }}
       materialSelected={false}
       onToggleMaterial={vi.fn()}
@@ -195,7 +202,21 @@ describe("coastal chat workspace", () => {
           { id: "saved-user", role: "user", kind: "text", text: "수영구 고위험 지역을 알려줘" },
           { id: "saved-answer", role: "assistant", kind: "query", query: savedQuery },
         ],
-        analysis_context: { region: "부산광역시 수영구", grades: ["5"], comparison_regions: [] },
+        analysis_context: {
+          region: "부산광역시 수영구",
+          grades: ["5"],
+          comparison_regions: [],
+          selection: {
+            id: "selection-1",
+            metric: "overall",
+            grades: ["4", "5"],
+            geometry: {
+              type: "Polygon",
+              coordinates: [[[129.1, 35.1], [129.2, 35.1], [129.1, 35.1]]],
+            },
+            ftr_ids: ["G1", "G2"],
+          },
+        },
         materials: [],
         created_at: "2026-07-14T14:30:00+00:00",
         updated_at: "2026-07-14T14:31:00+00:00",
@@ -234,8 +255,20 @@ describe("coastal chat workspace", () => {
         { role: "user", content: "수영구 고위험 지역을 알려줘" },
         { role: "assistant", content: "남천2동의 고위험 비율이 가장 높습니다." },
       ],
-      analysis_context: { grades: ["5"] },
+      analysis_context: {
+        grades: ["5"],
+        selection: expect.objectContaining({
+          id: "selection-1",
+          metric: "overall",
+        }),
+      },
     });
+    expect(
+      ((queryPayload as unknown as {
+        analysis_context: { selection: Record<string, unknown> };
+      })
+        .analysis_context.selection),
+    ).not.toHaveProperty("ftr_ids");
   });
 
   it("confirms and deletes a saved conversation from analysis history", async () => {
@@ -1739,6 +1772,35 @@ describe("coastal chat workspace", () => {
     expect(await screen.findByText("실제 조회 결과입니다.")).toBeInTheDocument();
     expect(screen.queryByText("DATA GROUNDED")).not.toBeInTheDocument();
     expect(screen.queryByText("SELECT ONLY")).not.toBeInTheDocument();
+  });
+
+  it("does not allow an ungrounded query to be added to report materials", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "선택 영역과 전체를 비교해줘",
+        region: "부산광역시 수영구",
+        answer: "선택 범위를 검증하지 못했습니다.",
+        queries: ["SELECT COUNT(*) FROM selected_grid"],
+        results: [{ columns: ["count"], rows: [[0]] }],
+        grounded: false,
+        scope_valid: false,
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    const input = await screen.findByPlaceholderText(
+      "연안 데이터에 대해 질문하거나 명령어를 입력하세요",
+    );
+    fireEvent.change(input, { target: { value: "선택 영역과 전체를 비교해줘" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByText("수치 확인이 필요한 답변")).toBeInTheDocument();
+    expect(screen.getByRole("button", {
+      name: "검증 실패 답변은 보고서에 추가할 수 없습니다",
+    })).toBeDisabled();
   });
 
   it("keeps the newest grade result when older requests finish later", async () => {

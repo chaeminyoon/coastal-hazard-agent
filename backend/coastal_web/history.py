@@ -43,6 +43,7 @@ class HistoryService:
         status: str,
         summary: str = "",
         query_count: int = 0,
+        grounded: bool | None = None,
         job_id: str | None = None,
     ) -> dict:
         entry = {
@@ -53,6 +54,7 @@ class HistoryService:
             "status": status,
             "summary": summary[:500],
             "query_count": int(query_count),
+            "grounded": grounded,
             "job_id": job_id,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }

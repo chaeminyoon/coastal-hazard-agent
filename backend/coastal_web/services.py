@@ -351,6 +351,8 @@ class SpatialService:
         grade_column = selected_metric["grade_column"]
         if safe_grades and grade_column in selected:
             selected = selected.loc[selected[grade_column].astype(str).isin(safe_grades)].copy()
+        if selected.empty:
+            raise ValueError("선택 영역에 교차하는 격자가 없습니다.")
 
         grade_values = selected[grade_column].dropna().astype(str) if grade_column in selected else []
         numeric_grades = [int(value) for value in grade_values if value in {"1", "2", "3", "4", "5"}]
@@ -483,6 +485,7 @@ class SpatialService:
                 "question": f"{region} 사용자 선택 영역 공간 중첩 분석",
                 "answer": f"{summary} {analysis_narrative}",
                 "region": region,
+                "grounded": True,
                 "queries": [
                     f"GPKG 공간교차 · {self.layer} · {selected_metric['grade_column']}",
                     "DuckDB 원자료 격자 ID 결합 · 선택 격자와 지역 전체 요인 비교",
@@ -738,61 +741,49 @@ class SpatialService:
 
 
 class _SelectionScopedEngine:
-    _grid_reference = re.compile(
-        r'(?P<prefix>\b(?:FROM|JOIN)\s+)(?:"grid"|grid)(?=\s|$|[,)]|\.)',
-        re.IGNORECASE,
-    )
-
     def __init__(self, engine, selection_id: str, ftr_ids: list[str]):
         self.engine = engine
-        safe_id = re.sub(r"[^A-Za-z0-9_]", "_", selection_id).strip("_") or "selection"
-        self.table_name = f"selection_scope_{safe_id[:48]}"
+        self.selection_id = str(selection_id)
+        self.table_name = "selected_grid"
         self.ftr_ids = list(dict.fromkeys(str(value) for value in ftr_ids))
-
-    @staticmethod
-    def _quote(value: str) -> str:
-        return value.replace("'", "''")
-
-    def _scope_sql(self, sql: str) -> str:
-        cleaned = self.engine.validate(sql)
-        if re.search(rf"\b{re.escape(self.table_name)}\b", cleaned, re.IGNORECASE):
-            return cleaned
-        scoped_body, replacements = self._grid_reference.subn(
-            lambda match: f"{match.group('prefix')}{self.table_name}",
-            cleaned,
-        )
-        if not replacements:
-            return cleaned
-        condition = "FALSE"
-        if self.ftr_ids:
-            values = ", ".join(f"'{self._quote(value)}'" for value in self.ftr_ids)
-            condition = f'CAST("FTR_IDN" AS VARCHAR) IN ({values})'
-        scope_cte = f'{self.table_name} AS (SELECT * FROM grid WHERE {condition})'
-        if re.match(r"^WITH\b", scoped_body, re.IGNORECASE):
-            return re.sub(
-                r"^WITH\b",
-                f"WITH {scope_cte},",
-                scoped_body,
-                count=1,
-                flags=re.IGNORECASE,
-            )
-        return f"WITH {scope_cte} {scoped_body}"
+        if not self.ftr_ids:
+            raise ValueError("선택 영역에 교차하는 격자가 없습니다.")
+        register = getattr(self.engine, "register_selection", None)
+        if register is None:
+            raise ValueError("선택 영역 조회를 지원하지 않는 데이터 엔진입니다.")
+        register(self.ftr_ids)
 
     def validate(self, sql: str) -> str:
-        return self._scope_sql(sql)
+        cleaned = self.engine.validate(sql)
+        if self.selection_id and self.selection_id in cleaned:
+            raise ValueError(
+                "선택 영역 ID는 데이터 값이 아닙니다. 선택 격자는 selected_grid를 사용하세요."
+            )
+        if re.search(r"\bselection_scope_", cleaned, re.IGNORECASE):
+            raise ValueError("이전 선택 영역 테이블명 대신 selected_grid를 사용하세요.")
+        return cleaned
 
     def run(self, sql: str, limit: int = 200):
-        return self.engine.run(self._scope_sql(sql), limit=limit)
+        return self.engine.run(self.validate(sql), limit=limit)
 
     def schema_doc(self) -> str:
         return (
             self.engine.schema_doc()
-            + f"\n\n현재 조회 범위는 사용자 선택 영역 {self.table_name}으로 강제 제한됩니다."
+            + f"\n\n추가 테이블: selected_grid ({len(self.ftr_ids):,}행)\n"
+            "selected_grid는 사용자가 선택한 격자만 포함합니다. "
+            "원본 grid는 지역 전체 또는 비교 집단 기준값 조회에 사용합니다.\n"
+            "선택 영역 질문에는 selected_grid를 사용하고, 선택 영역과 지역 전체를 "
+            "비교할 때는 selected_grid와 grid를 모두 조회하세요."
         )
 
 
 class QueryService:
     RISK_GRADE = "위험성지수_등급"
+    _relation_reference = re.compile(
+        r'\b(?:FROM|JOIN)\s+(?:"(?P<quoted>[^"]+)"|(?P<plain>[A-Za-z_][A-Za-z0-9_]*))',
+        re.IGNORECASE,
+    )
+
     def __init__(self, engine_factory=None, ask_fn=None):
         if engine_factory is None or ask_fn is None:
             default_engine, _, default_ask = _load_agent_modules()
@@ -800,6 +791,39 @@ class QueryService:
             ask_fn = ask_fn or default_ask
         self.engine_factory = engine_factory
         self.ask_fn = ask_fn
+
+    @classmethod
+    def _uses_relation(cls, queries: list[str], table_name: str) -> bool:
+        expected = table_name.casefold()
+        return any(
+            (match.group("quoted") or match.group("plain")).casefold() == expected
+            for sql in queries
+            for match in cls._relation_reference.finditer(sql)
+        )
+
+    @classmethod
+    def _baseline_is_region_scoped(
+        cls,
+        queries: list[str],
+        region: str | None,
+    ) -> bool:
+        if not region:
+            return True
+        region_tokens = {region, region.split()[-1]}
+        return any(
+            cls._uses_relation([sql], "grid")
+            and any(token in sql for token in region_tokens)
+            for sql in queries
+        )
+
+    @staticmethod
+    def _selection_metric_label(selection: dict) -> str:
+        metric_id = str(selection.get("metric") or "overall")
+        metric = next(
+            (item for item in SPATIAL_GRADE_METRICS if item["id"] == metric_id),
+            None,
+        )
+        return str(metric["label"] if metric else metric_id)
 
     def regions(self) -> list[dict]:
         engine = self.engine_factory()
@@ -945,9 +969,20 @@ class QueryService:
             if comparisons:
                 context_lines.append(f"- 비교 지역: {', '.join(comparisons)}")
             if selection:
+                selection_grades = selection.get("grades") or []
                 context_lines.append(
-                    f"- 사용자 선택 영역: {selection.get('id')} · "
-                    f"교차 격자 {len(selected_ftr_ids):,}개로 모든 grid 조회를 강제 제한"
+                    f"- 사용자 선택 영역 활성화 · 평가항목 "
+                    f"{self._selection_metric_label(selection)} · "
+                    f"교차 격자 {len(selected_ftr_ids):,}개"
+                )
+                if selection_grades:
+                    context_lines.append(
+                        f"- 공간 선택 당시 등급: {', '.join(selection_grades)}등급"
+                    )
+                context_lines.append(
+                    "- 이 영역·선택 영역은 selected_grid, 지역 전체·비교 기준은 "
+                    "grid를 사용하고 현재 지역 조건을 반드시 적용. "
+                    "선택 영역 ID를 SQL 조건으로 사용하지 말 것"
                 )
             prompt = "\n".join(context_lines) + "\n\n" + prompt
         recent_history = (history or [])[-6:]
@@ -992,19 +1027,38 @@ class QueryService:
             if selection
             else list(response.get("queries", []))
         )
+        scope_valid = True
+        if selection:
+            uses_selection = self._uses_relation(queries, "selected_grid")
+            needs_baseline = bool(
+                re.search(r"전체|비교|대비|기준", question)
+                or (analysis_context or {}).get("comparison_regions")
+            )
+            uses_baseline = self._uses_relation(queries, "grid")
+            baseline_scoped = self._baseline_is_region_scoped(queries, region)
+            scope_valid = uses_selection and (
+                not needs_baseline or (uses_baseline and baseline_scoped)
+            )
         result_tables = []
         for sql in queries:
             columns, rows = engine.run(sql)
             result_tables.append(
                 {"columns": list(columns), "rows": [list(row) for row in rows]}
             )
+        answer = response.get("answer", "")
+        if selection and not scope_valid:
+            answer = (
+                "선택 영역과 지역 전체 등 비교 범위를 함께 조회하지 못해 "
+                "답변을 확정하지 않았습니다. 질문을 다시 실행해 주세요."
+            )
         return {
             "question": question,
             "region": region,
-            "answer": response.get("answer", ""),
+            "answer": answer,
             "queries": queries,
             "results": result_tables,
-            "grounded": bool(response.get("grounded")),
+            "grounded": bool(response.get("grounded")) and scope_valid,
+            "scope_valid": scope_valid,
             "scope": (
                 {
                     "type": "spatial_selection",

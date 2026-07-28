@@ -162,6 +162,8 @@ class FakeSpatialService:
         return {
             "selection_id": "selection-1",
             "region": region,
+            "grades": grades or [],
+            "selected_ftr_ids": ["G1", "G2"],
             "metric": {"id": metric, "label": "종합 위험", "grade_column": "위험성지수_등급"},
             "geometry": geometry,
             "stats": {
@@ -176,6 +178,7 @@ class FakeSpatialService:
                 "question": "사용자 선택 영역 공간 중첩 분석",
                 "answer": "선택 영역 격자 2개 중 고위험 격자는 1개(50.0%)입니다.",
                 "region": region,
+                "grounded": True,
                 "queries": ["GPKG ST_Intersects"],
                 "results": [{"columns": ["지표", "값", "단위"], "rows": [["격자 수", 2, "개"]]}],
             },
@@ -834,6 +837,109 @@ def test_query_endpoint_returns_grounded_answer_and_result_table():
     assert body["analysis_context"]["grades"] == ["5"]
 
 
+def test_query_endpoint_resolves_spatial_selection_to_grid_ids():
+    client = _client(spatial_service=FakeSpatialService())
+    geometry = {
+        "type": "Polygon",
+        "coordinates": [[[129.1, 35.1], [129.2, 35.1], [129.1, 35.1]]],
+    }
+
+    response = client.post(
+        "/api/queries",
+        json={
+            "region": "부산광역시 수영구",
+            "scope": "selected_region",
+            "question": "선택한 영역을 상세히 분석해줘",
+            "analysis_context": {
+                "region": "부산광역시 수영구",
+                "grades": ["4", "5"],
+                "comparison_regions": [],
+                "selection": {
+                    "id": "selection-1",
+                    "metric": "overall",
+                    "grades": ["4", "5"],
+                    "geometry": geometry,
+                },
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    context = response.json()["analysis_context"]
+    assert context["selection"]["id"] == "selection-1"
+    assert context["selected_ftr_ids"] == ["G1", "G2"]
+
+
+def test_query_endpoint_recomputes_selection_ids_instead_of_trusting_client_values():
+    class ChangedSpatialService(FakeSpatialService):
+        def analyze_selection(self, region, geometry, grades=None, metric="overall"):
+            result = super().analyze_selection(region, geometry, grades, metric)
+            result["selected_ftr_ids"] = ["CHANGED-GRID"]
+            return result
+
+    client = _client(spatial_service=ChangedSpatialService())
+    response = client.post(
+        "/api/queries",
+        json={
+            "region": "부산광역시 수영구",
+            "question": "선택 당시 격자만 분석해줘",
+            "analysis_context": {
+                "region": "부산광역시 수영구",
+                "grades": [],
+                "comparison_regions": [],
+                "selection": {
+                    "id": "selection-1",
+                    "metric": "overall",
+                    "grades": [],
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[[129.1, 35.1], [129.2, 35.1], [129.1, 35.1]]],
+                    },
+                    "ftr_ids": ["G1", "G2"],
+                },
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["analysis_context"]["selected_ftr_ids"] == ["CHANGED-GRID"]
+
+
+def test_query_endpoint_accepts_large_legacy_selection_id_lists():
+    class ChangedSpatialService(FakeSpatialService):
+        def analyze_selection(self, region, geometry, grades=None, metric="overall"):
+            result = super().analyze_selection(region, geometry, grades, metric)
+            result["selected_ftr_ids"] = ["SERVER-GRID"]
+            return result
+
+    client = _client(spatial_service=ChangedSpatialService())
+    response = client.post(
+        "/api/queries",
+        json={
+            "region": "부산광역시 수영구",
+            "question": "선택 영역을 분석해줘",
+            "analysis_context": {
+                "region": "부산광역시 수영구",
+                "grades": [],
+                "comparison_regions": [],
+                "selection": {
+                    "id": "selection-large",
+                    "metric": "overall",
+                    "grades": [],
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[[129.1, 35.1], [129.2, 35.1], [129.1, 35.1]]],
+                    },
+                    "ftr_ids": [f"G{index}" for index in range(5001)],
+                },
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["analysis_context"]["selected_ftr_ids"] == ["SERVER-GRID"]
+
+
 def test_query_is_recorded_and_returned_by_analysis_history_endpoint():
     history = FakeHistoryService()
     client = _client(history_service=history)
@@ -857,6 +963,7 @@ def test_query_is_recorded_and_returned_by_analysis_history_endpoint():
         "status": "completed",
         "summary": "남천2동의 고위험 비율은 21.4%다.",
         "query_count": 1,
+        "grounded": True,
     }
 
 
@@ -1169,12 +1276,44 @@ def test_report_endpoint_accepts_selected_result_with_full_grid_columns():
             "materials": [{
                 "question": "위험지역 자료를 보고서에 추가해줘",
                 "answer": "선택한 격자 자료입니다.",
+                "grounded": True,
                 "results": [{"columns": columns, "rows": [[0] * len(columns)]}],
             }],
         },
     )
 
     assert created.status_code == 202
+
+
+def test_report_endpoint_rejects_material_without_grounding_state():
+    created = _client().post(
+        "/api/reports",
+        json={
+            "region": "부산광역시 수영구",
+            "materials": [{
+                "question": "선택 영역을 전체와 비교해줘",
+                "answer": "비교 결과입니다.",
+            }],
+        },
+    )
+
+    assert created.status_code == 422
+
+
+def test_report_endpoint_rejects_ungrounded_query_material():
+    created = _client().post(
+        "/api/reports",
+        json={
+            "region": "부산광역시 수영구",
+            "materials": [{
+                "question": "선택 영역을 전체와 비교해줘",
+                "answer": "비교 결과입니다.",
+                "grounded": False,
+            }],
+        },
+    )
+
+    assert created.status_code == 422
 
 
 @pytest.mark.skipif(API_SPEC is None, reason="API module not implemented yet")

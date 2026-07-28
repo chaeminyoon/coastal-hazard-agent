@@ -103,6 +103,12 @@ type ChatMessage = {
 let messageSequence = 0;
 const messageId = () => `message-${++messageSequence}`;
 const newConversationId = () => `session-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+function queryContextPayload(context: AnalysisContext): AnalysisContext {
+  if (!context.selection?.ftr_ids) return context;
+  const { ftr_ids: _ftrIds, ...selection } = context.selection;
+  return { ...context, selection };
+}
+
 function queryMapSelection(result: QueryResult, fallbackGrades: string[]) {
   const focusNames: string[] = [];
   const resultGrades: string[] = [];
@@ -317,7 +323,7 @@ function App() {
       setConversationId(session.id);
       setMessages(session.messages as ChatMessage[]);
       setAnalysisContext(session.analysis_context);
-      setMaterials(session.materials);
+      setMaterials(session.materials.filter((material) => material.grounded === true));
       if (session.region) {
         const [restoredSido, ...districtParts] = session.region.split(" ");
         setSido(restoredSido);
@@ -442,7 +448,7 @@ function App() {
         region: queryRegion,
         scope: queryRegion ? "selected_region" : "national",
         history,
-        analysis_context: queryContext,
+        analysis_context: queryContextPayload(queryContext),
       });
       patchMessage(id, { kind: "query", query });
       const mapSelection = queryMapSelection(query, queryContext.grades);
@@ -485,6 +491,7 @@ function App() {
 
   const toggleMaterial = (message: ChatMessage) => {
     if (!message.query && !message.comparison && !message.spatial) return;
+    if (message.query && !message.query.grounded) return;
     setMaterials((current) => {
       if (current.some((item) => item.source_id === message.id)) {
         return current.filter((item) => item.source_id !== message.id);
@@ -497,6 +504,7 @@ function App() {
           region: message.comparison.regions.join(" ↔ "),
           queries: message.comparison.queries,
           results: message.comparison.results,
+          grounded: true,
         }];
       }
       if (message.spatial) {
@@ -512,6 +520,8 @@ function App() {
         region: message.query!.region,
         queries: message.query!.queries,
         results: message.query!.results,
+        grounded: true,
+        scope: message.query!.scope,
       }];
     });
   };
@@ -533,7 +543,6 @@ function App() {
         metric: analysis.metric.id,
         grades: analysis.grades || [],
         geometry: analysis.geometry,
-        ftr_ids: analysis.selected_ftr_ids || [],
       },
     }));
     setMessages((current) => [
@@ -1378,11 +1387,18 @@ function QueryMessage({
     <div className="query-actions">
       <button
         className={`material-toggle ${materialSelected ? "selected" : ""}`}
-        aria-label={materialSelected ? "보고서에서 제외" : "보고서에 추가"}
+        aria-label={
+          !result.grounded
+            ? "검증 실패 답변은 보고서에 추가할 수 없습니다"
+            : materialSelected ? "보고서에서 제외" : "보고서에 추가"
+        }
+        disabled={!result.grounded}
         onClick={onToggleMaterial}
       >
         {materialSelected ? <BookMarked size={14} /> : <BookmarkPlus size={14} />}
-        {materialSelected ? "보고서에 담김" : "보고서에 추가"}
+        {!result.grounded
+          ? "검증 실패"
+          : materialSelected ? "보고서에 담김" : "보고서에 추가"}
       </button>
       {table && <button
         className="mcp-analysis-trigger"
