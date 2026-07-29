@@ -290,13 +290,14 @@ def _client(
     settings=None,
     auth_service=None,
     report_dispatcher=None,
+    query_service=None,
 ):
     options = {}
     if settings is not None:
         options["settings"] = settings
     return TestClient(
         create_app(
-            query_service=FakeQueryService(),
+            query_service=query_service or FakeQueryService(),
             report_manager=report_manager or FakeReportManager(),
             spatial_service=spatial_service or FakeSpatialService(),
             mcp_service=mcp_service or FakeMcpAnalysisService(),
@@ -1263,6 +1264,86 @@ def test_mcp_analysis_endpoint_delegates_duckdb_result_table():
     assert response.status_code == 200
     assert response.json()["tools_available"] == 60
     assert service.request["columns"] == ["지역", "위험도"]
+
+
+def test_mcp_analysis_endpoint_expands_narrow_summary_with_duckdb_grid_raw_values():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+
+    class EnrichingQueryService(FakeQueryService):
+        def __init__(self):
+            self.enrichment_request = None
+
+        def mcp_dataset(self, region, focus_names=None, limit=2000):
+            self.enrichment_request = {
+                "region": region,
+                "focus_names": focus_names,
+                "limit": limit,
+            }
+            return {
+                "source": "duckdb_grid_raw",
+                "query": "SELECT raw factors FROM grid",
+                "columns": ["지역", "강우 (mm/h)", "고령인구 (명)"],
+                "rows": [
+                    ["민락동", 20.5, 1200],
+                    ["광안동", 12.1, 950],
+                ],
+            }
+
+    class UserScopedHistoryService(FakeHistoryService):
+        user_scoped = True
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth_service = AuthService(engine, secret_key="test-secret")
+    auth_service.create_user("mcp-auditor", "correct-password")
+    query_service = EnrichingQueryService()
+    mcp_service = FakeMcpAnalysisService()
+    history_service = UserScopedHistoryService()
+    client = _client(
+        query_service=query_service,
+        mcp_service=mcp_service,
+        history_service=history_service,
+        auth_service=auth_service,
+    )
+    login = client.post(
+        "/api/auth/login",
+        json={"username": "mcp-auditor", "password": "correct-password"},
+    )
+    response = client.post(
+        "/api/mcp/analyze",
+        headers={"X-CSRF-Token": login.json()["csrf_token"]},
+        json={
+            "question": "고위험 비율이 높은 지역을 분석해줘",
+            "region": "부산광역시 수영구",
+            "columns": ["ADM_NM", "high_risk_ratio"],
+            "rows": [["민락동", 27.6], ["광안동", 20.3]],
+        },
+    )
+
+    assert response.status_code == 200
+    assert query_service.enrichment_request == {
+        "region": "부산광역시 수영구",
+        "focus_names": ["민락동", "광안동"],
+        "limit": 2000,
+    }
+    assert mcp_service.request["columns"] == [
+        "지역",
+        "강우 (mm/h)",
+        "고령인구 (명)",
+    ]
+    assert response.json()["dataset"] == {
+        "source": "duckdb_grid_raw",
+        "row_count": 2,
+        "column_count": 3,
+        "query": "SELECT raw factors FROM grid",
+    }
+    assert history_service.entries[0]["query_count"] == 1
+    assert history_service.entries[0]["queries"] == [{
+        "sql": "SELECT raw factors FROM grid",
+        "row_count": 2,
+        "success": True,
+    }]
 
 
 def test_mcp_analysis_endpoint_forwards_custom_chart_spec():

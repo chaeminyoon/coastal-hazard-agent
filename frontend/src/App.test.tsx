@@ -942,6 +942,11 @@ describe("coastal chat workspace", () => {
           ],
           tool_calls: ["recommend_visualizations", "plot_auto"],
           tools_available: 60,
+          dataset: {
+            source: "duckdb_grid_raw",
+            row_count: 812,
+            column_count: 31,
+          },
         });
       }
       throw new Error(`unexpected request: ${url}`);
@@ -963,6 +968,7 @@ describe("coastal chat workspace", () => {
       "/api/mcp/analyses/analysis-1/assets/chart.png",
     );
     expect(screen.getByText("지역별 값을 비교하기 적합한 막대 차트입니다.")).toBeInTheDocument();
+    expect(screen.getByText("DuckDB 격자 원자료 812행 · 31열 확장 분석")).toBeInTheDocument();
     expect(screen.getByRole("tablist", { name: "MCP 시각화 선택" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "선 차트" }));
     expect(screen.getByRole("img", { name: "MCP 선 차트" })).toHaveAttribute(
@@ -972,12 +978,13 @@ describe("coastal chat workspace", () => {
     expect(screen.getByText("지역별 변화 흐름을 비교하는 선 차트입니다.")).toBeInTheDocument();
     expect(mcpPayload).toEqual({
       question: "지역별 위험도를 비교해줘",
+      region: "부산광역시 수영구",
       columns: ["지역", "위험도"],
       rows: [["수영구", 72.5], ["해운대구", 64.1]],
     });
   });
 
-  it("reduces a wide raw GPKG result to chartable MCP columns", async () => {
+  it("keeps diverse chartable columns from a wide query result within the MCP limit", async () => {
     let mcpPayload: Record<string, unknown> | null = null;
     const fillerColumns = Array.from({ length: 51 }, (_, index) => `raw_${index}`);
     const columns = ["ADM_NM", ...fillerColumns, "위험성지수_등급"];
@@ -1025,10 +1032,19 @@ describe("coastal chat workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
     fireEvent.click(await screen.findByRole("button", { name: "MCP 고급 분석" }));
 
+    const expectedColumns = [
+      "ADM_NM",
+      ...fillerColumns.slice(0, 48),
+      "위험성지수_등급",
+    ];
     await waitFor(() => expect(mcpPayload).toEqual({
       question: "4,5등급만 남겨줘",
-      columns: ["ADM_NM", "위험성지수_등급"],
-      rows: [["남천2동", 5], ["민락동", 4]],
+      region: "부산광역시 수영구",
+      columns: expectedColumns,
+      rows: [
+        ["남천2동", ...fillerColumns.slice(0, 48).map((_, index) => index), 5],
+        ["민락동", ...fillerColumns.slice(0, 48).map((_, index) => index + 1), 4],
+      ],
     }));
   });
 
@@ -1092,6 +1108,7 @@ describe("coastal chat workspace", () => {
 
     await waitFor(() => expect(mcpPayload).toEqual({
       question: "강우와 위험도의 관계를 보여줘",
+      region: "부산광역시 수영구",
       columns: ["강우", "위험도", "지역"],
       rows: [[20.5, 4.2, "민락동"], [12.1, 3.1, "광안동"]],
       chart_spec: {

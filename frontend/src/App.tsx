@@ -140,8 +140,10 @@ function queryMapSelection(result: QueryResult, fallbackGrades: string[]) {
 }
 
 function mcpChartTable(table: QueryResult["results"][number]) {
-  const labelIndex = table.columns.findIndex((column) => (
-    /^(ADM_NM|읍면동|읍·면·동|행정동|지역|지역명|region)$/i.test(column)
+  const populatedIndexes = table.columns.flatMap((_, index) => (
+    table.rows.some((row) => row[index] !== null && row[index] !== undefined && row[index] !== "")
+      ? [index]
+      : []
   ));
   const numericIndexes = table.columns.flatMap((column, index) => (
     table.rows.some((row) => typeof row[index] === "number" && Number.isFinite(row[index]))
@@ -150,21 +152,21 @@ function mcpChartTable(table: QueryResult["results"][number]) {
   ));
   const priority = (index: number) => {
     const column = table.columns[index];
-    if (/(위험성지수.*등급|risk.*grade)/i.test(column)) return 3;
-    if (/(비율|pct|ratio)/i.test(column)) return 2;
-    if (/(지수|등급|score|grade)/i.test(column)) return 1;
-    return 0;
+    if (/^(ADM_NM|읍면동|읍·면·동|행정동|지역|지역명|region)$/i.test(column)) return 4;
+    if (/(위험성지수.*등급|risk.*grade|비율|pct|ratio|지수|등급|score|grade)/i.test(column)) {
+      return 3;
+    }
+    if (!numericIndexes.includes(index) && !/(^|_)(id|idn)($|_)/i.test(column)) return 2;
+    return numericIndexes.includes(index) ? 1 : 0;
   };
-  const valueIndex = numericIndexes.sort((left, right) => (
-    priority(right) - priority(left) || left - right
-  ))[0];
-  const indexes = labelIndex >= 0 && valueIndex != null
-    ? [labelIndex, valueIndex]
-    : numericIndexes.slice(0, 3);
-  const selectedIndexes = indexes.length ? indexes : [0];
+  const selectedIndexes = populatedIndexes
+    .sort((left, right) => priority(right) - priority(left) || left - right)
+    .slice(0, 50)
+    .sort((left, right) => left - right);
+  const indexes = selectedIndexes.length ? selectedIndexes : [0];
   return {
-    columns: selectedIndexes.map((index) => table.columns[index]),
-    rows: table.rows.map((row) => selectedIndexes.map((index) => row[index])),
+    columns: indexes.map((index) => table.columns[index]),
+    rows: table.rows.map((row) => indexes.map((index) => row[index])),
   };
 }
 
@@ -1432,6 +1434,7 @@ function QueryMessage({
         : mcpChartTable(table);
       const analysis = await api.mcpAnalyze({
         question: result.question,
+        region: result.region || undefined,
         columns: chartTable.columns,
         rows: chartTable.rows,
         ...(chartSpec ? { chart_spec: chartSpec } : {}),
@@ -1649,6 +1652,10 @@ function QueryMessage({
         <p>{activeMcpChart.reason}</p>
       </>}
       <footer>
+        {mcpAnalysis.dataset?.source === "duckdb_grid_raw" && <span className="mcp-dataset-scope">
+          DuckDB 격자 원자료 {mcpAnalysis.dataset.row_count.toLocaleString()}행 ·{" "}
+          {mcpAnalysis.dataset.column_count}열 확장 분석
+        </span>}
         {mcpAnalysis.tool_calls.map((tool) => <code key={tool}>{tool}</code>)}
       </footer>
     </section>}

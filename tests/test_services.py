@@ -76,6 +76,62 @@ def test_query_service_returns_regions_and_raw_query_results():
     ]
 
 
+def test_query_service_builds_mcp_dataset_from_region_grid_raw_values():
+    class McpDatasetEngine:
+        def __init__(self):
+            self.executed = []
+
+        def run(self, sql, limit=200):
+            self.executed.append((sql, limit))
+            if "duckdb_columns()" in sql:
+                return ["column_name"], [
+                    ("ADM_NM",),
+                    ("FTR_IDN",),
+                    ("위험성지수_등급",),
+                    ("강우_원자료",),
+                    ("고령인구_원자료",),
+                ]
+            return [
+                "지역",
+                "종합 위험 (등급)",
+                "강우 (mm/h)",
+                "고령인구 (명)",
+            ], [
+                ("민락동", 5, 20.5, 1200),
+                ("광안동", 4, 12.1, 950),
+            ]
+
+    engine = McpDatasetEngine()
+    service = QueryService(
+        engine_factory=lambda: engine,
+        ask_fn=lambda *_args, **_kwargs: {},
+    )
+
+    result = service.mcp_dataset(
+        "부산광역시 수영구",
+        focus_names=["민락동", "광안동"],
+    )
+
+    assert result["columns"] == [
+        "지역",
+        "종합 위험 (등급)",
+        "강우 (mm/h)",
+        "고령인구 (명)",
+    ]
+    assert result["rows"] == [
+        ["민락동", 5, 20.5, 1200],
+        ["광안동", 4, 12.1, 950],
+    ]
+    assert result["source"] == "duckdb_grid_raw"
+    assert result["query"] == engine.executed[1][0]
+    assert '"강우_원자료" AS "강우 (mm/h)"' in result["query"]
+    assert "SD_NM = '부산광역시'" in result["query"]
+    assert "SGG_NM = '수영구'" in result["query"]
+    assert "ADM_NM IN ('민락동', '광안동')" in result["query"]
+    assert "ORDER BY ADM_NM, FTR_IDN" in result["query"]
+    assert engine.executed[1][1] == 2000
+
+
 def test_query_service_exposes_selected_and_region_scopes_without_leaking_selection_id():
     class ScopedEngine:
         def __init__(self):

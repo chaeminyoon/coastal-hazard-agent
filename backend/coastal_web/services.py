@@ -843,6 +843,73 @@ class QueryService:
             for sido, districts in grouped.items()
         ]
 
+    def mcp_dataset(
+        self,
+        region: str,
+        focus_names: list[str] | None = None,
+        limit: int = 2000,
+    ) -> dict:
+        engine = self.engine_factory()
+        _, schema_rows = engine.run(
+            """
+            SELECT column_name
+            FROM duckdb_columns()
+            WHERE table_name = 'grid'
+            ORDER BY column_index
+            """.strip(),
+            limit=200,
+        )
+        available = {str(row[0]) for row in schema_rows}
+        grade_fields = [
+            ("위험성지수_등급", "종합 위험 (등급)"),
+            ("위해성지수_등급", "위해성 (등급)"),
+            ("노출성지수_등급", "노출성 (등급)"),
+            ("취약성지수(가중)_등급", "취약성·민감도 (등급)"),
+            ("취약성지수(저감)_등급", "취약성·저감능력 (등급)"),
+        ]
+        raw_fields = [
+            (
+                f"{factor}_원자료",
+                f"{factor} ({SPATIAL_FACTOR_UNITS.get(factor, '단위 미기재')})",
+            )
+            for factors in SPATIAL_FACTOR_GROUPS.values()
+            for factor in factors
+        ]
+        selected_fields = [
+            (source, label)
+            for source, label in [("ADM_NM", "지역"), *grade_fields, *raw_fields]
+            if source in available
+        ]
+        if not selected_fields or selected_fields[0][0] != "ADM_NM":
+            raise ValueError("MCP 원자료 확장에 필요한 지역 열이 없습니다.")
+
+        select_sql = ", ".join(
+            f'"{source}" AS "{label}"'
+            for source, label in selected_fields
+        )
+        clauses = [self._region_where(region)]
+        names = list(dict.fromkeys(
+            str(name).strip()
+            for name in (focus_names or [])
+            if str(name).strip()
+        ))[:50]
+        if names:
+            values = ", ".join(f"'{self._quote(name)}'" for name in names)
+            clauses.append(f"ADM_NM IN ({values})")
+        sql = (
+            f"SELECT {select_sql} FROM grid "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY ADM_NM, FTR_IDN"
+        )
+        safe_limit = max(1, min(int(limit), 2000))
+        columns, rows = engine.run(sql, limit=safe_limit)
+        return {
+            "source": "duckdb_grid_raw",
+            "query": sql,
+            "columns": list(columns),
+            "rows": [list(row) for row in rows],
+        }
+
     @staticmethod
     def _quote(value: str) -> str:
         return value.replace("'", "''")

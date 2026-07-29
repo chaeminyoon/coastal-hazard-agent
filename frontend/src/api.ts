@@ -87,6 +87,12 @@ export type McpAnalysisResult = McpChart & {
   charts?: McpChart[];
   tool_calls: string[];
   tools_available: number;
+  dataset?: {
+    source: "query_result" | "duckdb_grid_raw";
+    row_count: number;
+    column_count: number;
+    query?: string;
+  };
 };
 
 export type McpChartSpec = {
@@ -422,6 +428,7 @@ export const api = {
     }),
   mcpAnalyze: (payload: {
     question: string;
+    region?: string;
     columns: string[];
     rows: QueryResult["results"][number]["rows"];
     chart_spec?: McpChartSpec;

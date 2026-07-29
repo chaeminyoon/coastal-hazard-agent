@@ -79,6 +79,7 @@ class McpChartSpec(BaseModel):
 
 class McpAnalysisRequest(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
+    region: str | None = Field(default=None, max_length=100)
     columns: list[str] = Field(min_length=1, max_length=50)
     rows: list[list[Any]] = Field(min_length=1, max_length=2000)
     chart_spec: McpChartSpec | None = None
@@ -183,6 +184,43 @@ def _preview_markdown(markdown: str, job_id: str) -> str:
         ),
         markdown,
     )
+
+
+def _mcp_focus_names(columns: list[str], rows: list[list[Any]]) -> list[str]:
+    place_index = next(
+        (
+            index
+            for index, column in enumerate(columns)
+            if re.fullmatch(
+                r"ADM_NM|읍면동|읍·면·동|행정동|지역|지역명|region",
+                column,
+                re.IGNORECASE,
+            )
+        ),
+        None,
+    )
+    if place_index is None:
+        return []
+    return list(dict.fromkeys(
+        str(row[place_index]).strip()
+        for row in rows
+        if row[place_index] is not None and str(row[place_index]).strip()
+    ))[:50]
+
+
+def _mcp_needs_grid_enrichment(
+    columns: list[str],
+    rows: list[list[Any]],
+) -> bool:
+    numeric_columns = sum(
+        any(
+            isinstance(row[index], (int, float))
+            and not isinstance(row[index], bool)
+            for row in rows
+        )
+        for index in range(len(columns))
+    )
+    return len(rows) < 2 or numeric_columns < 2
 
 
 def _runtime_readiness(
@@ -603,6 +641,32 @@ def create_app(
     @app.post("/api/mcp/analyze")
     def mcp_analyze(request: McpAnalysisRequest, http_request: Request):
         try:
+            analysis_columns = request.columns
+            analysis_rows = request.rows
+            dataset = {
+                "source": "query_result",
+                "row_count": len(analysis_rows),
+                "column_count": len(analysis_columns),
+            }
+            if (
+                request.chart_spec is None
+                and request.region
+                and _mcp_needs_grid_enrichment(analysis_columns, analysis_rows)
+            ):
+                expanded = app.state.query_service.mcp_dataset(
+                    request.region,
+                    focus_names=_mcp_focus_names(analysis_columns, analysis_rows),
+                    limit=2000,
+                )
+                if expanded["rows"]:
+                    analysis_columns = expanded["columns"]
+                    analysis_rows = expanded["rows"]
+                    dataset = {
+                        "source": expanded["source"],
+                        "row_count": len(analysis_rows),
+                        "column_count": len(analysis_columns),
+                        "query": expanded["query"],
+                    }
             owner_options = (
                 {"owner_id": http_request.state.user["id"]}
                 if getattr(app.state.history_service, "user_scoped", False)
@@ -610,19 +674,34 @@ def create_app(
             )
             result = app.state.mcp_service.analyze(
                 request.question,
-                request.columns,
-                request.rows,
+                analysis_columns,
+                analysis_rows,
                 request.chart_spec.model_dump() if request.chart_spec else None,
                 **owner_options,
             )
+            result["dataset"] = dataset
             app.state.history_service.record(
                 kind="mcp",
                 title=request.question,
-                region=None,
+                region=request.region,
                 status="completed",
                 summary=result.get("reason", ""),
-                query_count=0,
+                query_count=1 if dataset["source"] == "duckdb_grid_raw" else 0,
                 **history_options(http_request),
+                **(
+                    {
+                        "queries": [{
+                            "sql": dataset["query"],
+                            "row_count": dataset["row_count"],
+                            "success": True,
+                        }]
+                    }
+                    if (
+                        getattr(app.state.history_service, "user_scoped", False)
+                        and dataset["source"] == "duckdb_grid_raw"
+                    )
+                    else {}
+                ),
             )
             return result
         except ValueError as error:
