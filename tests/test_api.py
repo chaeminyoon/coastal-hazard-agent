@@ -1316,8 +1316,16 @@ def test_mcp_analysis_endpoint_expands_narrow_summary_with_duckdb_grid_raw_value
         json={
             "question": "고위험 비율이 높은 지역을 분석해줘",
             "region": "부산광역시 수영구",
-            "columns": ["ADM_NM", "high_risk_ratio"],
-            "rows": [["민락동", 27.6], ["광안동", 20.3]],
+            "columns": [
+                "ADM_NM",
+                "grid_count",
+                "high_risk_grids",
+                "high_risk_ratio",
+            ],
+            "rows": [
+                ["민락동", 100, 30, 30.0],
+                ["광안동", 90, 20, 22.2],
+            ],
         },
     )
 

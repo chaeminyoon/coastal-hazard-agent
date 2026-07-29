@@ -220,7 +220,7 @@ def _mcp_needs_grid_enrichment(
         )
         for index in range(len(columns))
     )
-    return len(rows) < 2 or numeric_columns < 2
+    return len(rows) < 2 or numeric_columns < 5
 
 
 def _runtime_readiness(
