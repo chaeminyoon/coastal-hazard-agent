@@ -15,11 +15,15 @@ class ReportWorker:
         *,
         output_root: Path | str,
         spatial_export_root: Path | str,
+        mcp_output_root: Path | str | None = None,
         manager_factory=ReportManager,
     ):
         self.jobs = jobs
         self.output_root = Path(output_root)
         self.spatial_export_root = Path(spatial_export_root)
+        self.mcp_output_root = Path(
+            mcp_output_root or self.output_root.parent / "mcp"
+        )
         self.manager_factory = manager_factory
 
     def run(self, job_id: str) -> dict:
@@ -58,6 +62,7 @@ class ReportWorker:
         manager = self.manager_factory(
             output_root=self.output_root,
             spatial_export_root=self.spatial_export_root,
+            mcp_output_root=self.mcp_output_root,
             auto_start=False,
             on_update=persist,
             should_cancel=should_cancel,
@@ -83,6 +88,7 @@ def execute_report_job(job_id: str) -> dict:
             ReportJobRepository(engine),
             output_root=settings.artifact_root / "jobs",
             spatial_export_root=settings.artifact_root / "spatial_maps",
+            mcp_output_root=settings.artifact_root / "mcp",
         ).run(job_id)
     finally:
         engine.dispose()

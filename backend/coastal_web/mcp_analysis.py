@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import uuid
+from math import sqrt
 from pathlib import Path
 from typing import Any, Callable
 
@@ -47,6 +48,141 @@ SAFE_ENVIRONMENT_KEYS = {
     "WINDIR",
 }
 SAFE_OWNER_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _number(value: float) -> int | float:
+    rounded = round(value, 2)
+    return int(rounded) if rounded.is_integer() else rounded
+
+
+def _format_number(value: int | float) -> str:
+    return f"{value:,}"
+
+
+def _topic_particle(label: str) -> str:
+    base = label.split("(", 1)[0]
+    last = next((char for char in reversed(base) if "가" <= char <= "힣"), "")
+    return "은" if last and (ord(last) - ord("가")) % 28 else "는"
+
+
+def _correlation(left: list[float], right: list[float]) -> float | None:
+    if len(left) < 3 or len(left) != len(right):
+        return None
+    left_mean = sum(left) / len(left)
+    right_mean = sum(right) / len(right)
+    numerator = sum(
+        (left_value - left_mean) * (right_value - right_mean)
+        for left_value, right_value in zip(left, right)
+    )
+    left_scale = sqrt(sum((value - left_mean) ** 2 for value in left))
+    right_scale = sqrt(sum((value - right_mean) ** 2 for value in right))
+    if left_scale == 0 or right_scale == 0:
+        return None
+    return numerator / (left_scale * right_scale)
+
+
+def _chart_analysis(
+    chart: dict[str, Any],
+    columns: list[str],
+    rows: list[list[Any]],
+) -> dict[str, Any]:
+    selected_columns = [
+        column for column in chart.get("columns") or columns if column in columns
+    ]
+    numeric = []
+    categories = []
+    for column in selected_columns:
+        index = columns.index(column)
+        values = [
+            row[index]
+            for row in rows
+            if isinstance(row[index], (int, float))
+            and not isinstance(row[index], bool)
+        ]
+        if values:
+            numeric.append((column, [float(value) for value in values]))
+            continue
+        distinct = {
+            str(row[index]).strip()
+            for row in rows
+            if row[index] is not None and str(row[index]).strip()
+        }
+        if distinct:
+            categories.append((column, len(distinct)))
+
+    evidence_rows: list[list[Any]] = [["분석 행 수", len(rows)]]
+    sentences = [f"실제 데이터 {_format_number(len(rows))}행을 분석했다."]
+    for column, values in numeric[:5]:
+        minimum = _number(min(values))
+        average = _number(sum(values) / len(values))
+        maximum = _number(max(values))
+        evidence_rows.extend([
+            [f"{column} 최솟값", minimum],
+            [f"{column} 평균", average],
+            [f"{column} 최댓값", maximum],
+        ])
+        sentences.append(
+            f"{column}{_topic_particle(column)} "
+            f"{_format_number(minimum)}~{_format_number(maximum)} 범위이고 "
+            f"평균은 {_format_number(average)}이다."
+        )
+    for column, count in categories[:2]:
+        evidence_rows.append([f"{column} 범주 수", count])
+        sentences.append(
+            f"{column}{_topic_particle(column)} {_format_number(count)}개 범주로 구성된다."
+        )
+
+    if chart.get("chart") in {"correlation_heatmap", "scatter"}:
+        strongest = None
+        for left_index, (left_column, _) in enumerate(numeric):
+            for right_column, _ in numeric[left_index + 1:]:
+                left_column_index = columns.index(left_column)
+                right_column_index = columns.index(right_column)
+                paired = [
+                    (
+                        float(row[left_column_index]),
+                        float(row[right_column_index]),
+                    )
+                    for row in rows
+                    if isinstance(row[left_column_index], (int, float))
+                    and not isinstance(row[left_column_index], bool)
+                    and isinstance(row[right_column_index], (int, float))
+                    and not isinstance(row[right_column_index], bool)
+                ]
+                coefficient = _correlation(
+                    [pair[0] for pair in paired],
+                    [pair[1] for pair in paired],
+                )
+                if coefficient is None:
+                    continue
+                candidate = (abs(coefficient), left_column, right_column, coefficient)
+                if strongest is None or candidate[0] > strongest[0]:
+                    strongest = candidate
+        if strongest is not None:
+            _, left_column, right_column, coefficient = strongest
+            coefficient = _number(coefficient)
+            evidence_rows.append([
+                f"{left_column}–{right_column} 상관계수",
+                coefficient,
+            ])
+            direction = (
+                "양의" if coefficient > 0
+                else "음의" if coefficient < 0
+                else "뚜렷하지 않은"
+            )
+            sentences.append(
+                f"{left_column}과 {right_column}의 상관계수는 "
+                f"{_format_number(coefficient)}로 {direction} 관계가 나타났다."
+            )
+
+    return {
+        "analysis": " ".join(sentences),
+        "grounded": True,
+        "evidence": {
+            "columns": ["근거 항목", "값"],
+            "rows": evidence_rows,
+        },
+    }
 
 
 def _chart_input(
@@ -284,13 +420,24 @@ class McpAnalysisService:
             chart["chart_url"] = (
                 f"/api/mcp/analyses/{analysis_id}/assets/{output_path.name}"
             )
+            chart["asset_name"] = output_path.name
+            chart.update(_chart_analysis(chart, chart_columns, chart_rows))
             chart.pop("output_path", None)
             charts.append(chart)
 
         first_chart = charts[0]
         payload["analysis_id"] = analysis_id
         payload["charts"] = charts
-        for key in ("chart", "columns", "reason", "chart_url"):
+        for key in (
+            "chart",
+            "columns",
+            "reason",
+            "chart_url",
+            "asset_name",
+            "analysis",
+            "grounded",
+            "evidence",
+        ):
             payload[key] = first_chart.get(key)
         payload.pop("output_path", None)
         return payload

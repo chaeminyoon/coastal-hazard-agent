@@ -13,6 +13,7 @@ from pathlib import Path
 
 WEB_ROOT = Path(__file__).resolve().parents[2]
 SPATIAL_EXPORT_ROOT = WEB_ROOT / "outputs" / "spatial_maps"
+MCP_OUTPUT_ROOT = WEB_ROOT / "outputs" / "mcp"
 SPATIAL_ANNOTATION_ROOT = WEB_ROOT / "outputs" / "annotations"
 DEFAULT_AGENT_ROOT = WEB_ROOT.parent / "2026-에이전트"
 STAGES = ["ingest", "analyze", "visualize", "narrate", "verify", "compose", "convert"]
@@ -1147,6 +1148,7 @@ class ReportManager:
         revision_fn=None,
         query_engine_factory=None,
         spatial_export_root: Path | str | None = None,
+        mcp_output_root: Path | str | None = None,
         on_update=None,
         should_cancel=None,
     ):
@@ -1158,6 +1160,7 @@ class ReportManager:
         self.revision_fn = revision_fn or self._rewrite_section_with_llm
         self.query_engine_factory = query_engine_factory
         self.spatial_export_root = Path(spatial_export_root or SPATIAL_EXPORT_ROOT)
+        self.mcp_output_root = Path(mcp_output_root or MCP_OUTPUT_ROOT)
         self.on_update = on_update
         self.should_cancel = should_cancel
         self.jobs: dict[str, dict] = {}
@@ -1350,6 +1353,23 @@ class ReportManager:
                 target = Path(record["figure_dir"]) / f"selected_map_{index}.png"
                 shutil.copy2(source, target)
                 caption = str(spatial_image.get("caption") or question).strip()
+                lines += [f"![{caption}](../figures/{target.name})", ""]
+                material_images[caption] = str(target)
+            mcp_chart = material.get("mcp_chart") or {}
+            analysis_id = str(mcp_chart.get("analysis_id", ""))
+            asset_name = str(mcp_chart.get("asset_name", ""))
+            mcp_source_root = self.mcp_output_root
+            if record.get("owner_id"):
+                mcp_source_root = mcp_source_root / record["owner_id"]
+            mcp_source = mcp_source_root / analysis_id / asset_name
+            if (
+                re.fullmatch(r"[A-Fa-f0-9]{32}", analysis_id)
+                and Path(asset_name).name == asset_name
+                and mcp_source.is_file()
+            ):
+                target = Path(record["figure_dir"]) / f"selected_mcp_{index}.png"
+                shutil.copy2(mcp_source, target)
+                caption = str(mcp_chart.get("caption") or question).strip()
                 lines += [f"![{caption}](../figures/{target.name})", ""]
                 material_images[caption] = str(target)
             for table in material.get("results") or []:

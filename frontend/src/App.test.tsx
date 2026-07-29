@@ -932,12 +932,26 @@ describe("coastal chat workspace", () => {
               columns: ["지역", "위험도"],
               reason: "지역별 값을 비교하기 적합한 막대 차트입니다.",
               chart_url: "/api/mcp/analyses/analysis-1/assets/chart.png",
+              asset_name: "chart.png",
+              analysis: "실제 데이터 812행을 분석했다. 위험도 평균은 68.3이다.",
+              grounded: true,
+              evidence: {
+                columns: ["근거 항목", "값"],
+                rows: [["분석 행 수", 812], ["위험도 평균", 68.3]],
+              },
             },
             {
               chart: "line",
               columns: ["지역", "위험도"],
               reason: "지역별 변화 흐름을 비교하는 선 차트입니다.",
               chart_url: "/api/mcp/analyses/analysis-1/assets/line.png",
+              asset_name: "line.png",
+              analysis: "실제 데이터 812행의 지역별 위험도 흐름을 분석했다.",
+              grounded: true,
+              evidence: {
+                columns: ["근거 항목", "값"],
+                rows: [["분석 행 수", 812]],
+              },
             },
           ],
           tool_calls: ["recommend_visualizations", "plot_auto"],
@@ -968,6 +982,7 @@ describe("coastal chat workspace", () => {
       "/api/mcp/analyses/analysis-1/assets/chart.png",
     );
     expect(screen.getByText("지역별 값을 비교하기 적합한 막대 차트입니다.")).toBeInTheDocument();
+    expect(screen.getByText("실제 데이터 812행을 분석했다. 위험도 평균은 68.3이다.")).toBeInTheDocument();
     expect(screen.getByText("DuckDB 격자 원자료 812행 · 31열 확장 분석")).toBeInTheDocument();
     expect(screen.getByRole("tablist", { name: "MCP 시각화 선택" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "선 차트" }));
@@ -981,6 +996,117 @@ describe("coastal chat workspace", () => {
       region: "부산광역시 수영구",
       columns: ["지역", "위험도"],
       rows: [["수영구", 72.5], ["해운대구", 64.1]],
+    });
+  });
+
+  it("adds the active grounded MCP chart and evidence to a report", async () => {
+    const analysisId = "a".repeat(32);
+    let reportPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "고위험 지역의 원자료 관계를 분석해줘",
+        region: "부산광역시 수영구",
+        answer: "고위험 지역 원자료를 조회했습니다.",
+        queries: ["SELECT raw factors FROM grid"],
+        results: [{
+          columns: ["지역", "강풍 (m/s)", "침수면적 (m²)"],
+          rows: [["민락동", 20.5, 1200], ["광안동", 12.1, 950]],
+        }],
+        grounded: true,
+      });
+      if (url === "/api/mcp/analyze") return response({
+        analysis_id: analysisId,
+        chart: "correlation_heatmap",
+        columns: ["강풍 (m/s)", "침수면적 (m²)"],
+        reason: "원자료 사이의 관계를 비교합니다.",
+        chart_url: `/api/mcp/analyses/${analysisId}/assets/correlation_heatmap.png`,
+        asset_name: "correlation_heatmap.png",
+        analysis: (
+          "실제 데이터 213행을 분석했다. " +
+          "강풍과 침수면적의 상관계수는 0.62로 양의 관계가 나타났다."
+        ),
+        grounded: true,
+        evidence: {
+          columns: ["근거 항목", "값"],
+          rows: [["분석 행 수", 213], ["강풍–침수면적 상관계수", 0.62]],
+        },
+        tool_calls: ["plot_correlation_heatmap"],
+        tools_available: 60,
+        dataset: {
+          source: "duckdb_grid_raw",
+          row_count: 213,
+          column_count: 31,
+          query: "SELECT expanded raw factors FROM grid",
+        },
+      });
+      if (url === "/api/reports" && init?.method === "POST") {
+        reportPayload = JSON.parse(String(init.body));
+        return response({ job_id: "job-mcp", status: "queued" });
+      }
+      if (url === "/api/reports/job-mcp") return response({
+        job_id: "job-mcp",
+        status: "queued",
+        stage: null,
+        progress: 0,
+        result: {},
+        errors: [],
+      });
+      if (url.startsWith("/api/conversations/") && init?.method === "PUT") {
+        return response({ id: url.split("/").at(-1) });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const composer = screen.getByPlaceholderText(
+      "연안 데이터에 대해 질문하거나 명령어를 입력하세요",
+    );
+    fireEvent.change(composer, {
+      target: { value: "고위험 지역의 원자료 관계를 분석해줘" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "MCP 고급 분석" }));
+    fireEvent.click(await screen.findByRole("button", {
+      name: "현재 MCP 차트를 보고서에 추가",
+    }));
+
+    expect(screen.getByRole("button", {
+      name: "현재 MCP 차트를 보고서에서 제외",
+    })).toBeInTheDocument();
+
+    fireEvent.change(composer, { target: { value: "/보고서작성" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    await waitFor(() => expect(reportPayload).not.toBeNull());
+    expect(reportPayload).toMatchObject({
+      region: "부산광역시 수영구",
+      materials: [{
+        question: "고위험 지역의 원자료 관계를 분석해줘",
+        answer: (
+          "실제 데이터 213행을 분석했다. " +
+          "강풍과 침수면적의 상관계수는 0.62로 양의 관계가 나타났다."
+        ),
+        region: "부산광역시 수영구",
+        grounded: true,
+        queries: ["SELECT expanded raw factors FROM grid"],
+        results: [{
+          columns: ["근거 항목", "값"],
+          rows: [["분석 행 수", 213], ["강풍–침수면적 상관계수", 0.62]],
+        }],
+        mcp_chart: {
+          analysis_id: analysisId,
+          asset_name: "correlation_heatmap.png",
+          caption: "부산광역시 수영구 상관관계 히트맵",
+          chart: "correlation_heatmap",
+        },
+      }],
     });
   });
 

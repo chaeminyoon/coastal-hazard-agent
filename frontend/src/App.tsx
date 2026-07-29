@@ -585,6 +585,14 @@ function App() {
     ]);
   };
 
+  const toggleMcpMaterial = (material: ReportMaterial) => {
+    setMaterials((current) => (
+      current.some((item) => item.source_id === material.source_id)
+        ? current.filter((item) => item.source_id !== material.source_id)
+        : [...current, material]
+    ));
+  };
+
   const shareSpatialSelection = (analysis: SpatialSelectionAnalysis) => {
     const id = `selection:${analysis.selection_id}`;
     setAnalysisContext((current) => ({
@@ -925,7 +933,9 @@ function App() {
                 message={message}
                 region={message.region ?? region}
                 materialSelected={materials.some((item) => item.source_id === message.id)}
+                selectedMaterialIds={materials.map((item) => item.source_id)}
                 onToggleMaterial={() => toggleMaterial(message)}
+                onToggleMcpMaterial={toggleMcpMaterial}
                 onOpenMap={openSpatial}
                 onSaveReport={(markdown) => saveDirectReport(message, markdown)}
                 onCancelReport={() => cancelReport(message)}
@@ -1281,7 +1291,9 @@ function ChatTurn({
   message,
   region,
   materialSelected,
+  selectedMaterialIds,
   onToggleMaterial,
+  onToggleMcpMaterial,
   onOpenMap,
   onSaveReport,
   onCancelReport,
@@ -1290,7 +1302,9 @@ function ChatTurn({
   message: ChatMessage;
   region: string | null;
   materialSelected: boolean;
+  selectedMaterialIds: string[];
   onToggleMaterial: () => void;
+  onToggleMcpMaterial: (material: ReportMaterial) => void;
   onOpenMap: (
     region: string | null,
     context?: string,
@@ -1313,6 +1327,8 @@ function ChatTurn({
         result={message.query}
         materialSelected={materialSelected}
         onToggleMaterial={onToggleMaterial}
+        selectedMaterialIds={selectedMaterialIds}
+        onToggleMcpMaterial={onToggleMcpMaterial}
       />}
       {message.kind === "comparison" && message.comparison && <ComparisonMessage
         result={message.comparison}
@@ -1393,10 +1409,14 @@ function QueryMessage({
   result,
   materialSelected,
   onToggleMaterial,
+  selectedMaterialIds,
+  onToggleMcpMaterial,
 }: {
   result: QueryResult;
   materialSelected: boolean;
   onToggleMaterial: () => void;
+  selectedMaterialIds: string[];
+  onToggleMcpMaterial: (material: ReportMaterial) => void;
 }) {
   const table = result.results.find((item) => item.columns.length && item.rows.length);
   const [mcpAnalysis, setMcpAnalysis] = useState<McpAnalysisResult | null>(null);
@@ -1479,6 +1499,39 @@ function QueryMessage({
     ? mcpAnalysis.charts?.length ? mcpAnalysis.charts : [mcpAnalysis]
     : [];
   const activeMcpChart = mcpCharts[selectedMcpChart] || mcpCharts[0];
+  const activeMcpSourceId = activeMcpChart?.asset_name && mcpAnalysis
+    ? `mcp:${mcpAnalysis.analysis_id}:${activeMcpChart.asset_name}`
+    : "";
+  const activeMcpSelected = selectedMaterialIds.includes(activeMcpSourceId);
+
+  const toggleActiveMcpMaterial = () => {
+    if (
+      !mcpAnalysis
+      || !activeMcpChart?.asset_name
+      || !activeMcpChart.analysis
+      || !activeMcpChart.evidence
+      || activeMcpChart.grounded !== true
+    ) return;
+    const chartLabel = mcpChartLabel(activeMcpChart.chart);
+    onToggleMcpMaterial({
+      source_id: activeMcpSourceId,
+      question: result.question,
+      answer: activeMcpChart.analysis,
+      region: result.region,
+      grounded: true,
+      scope: result.scope,
+      queries: mcpAnalysis.dataset?.query
+        ? [mcpAnalysis.dataset.query]
+        : result.queries.slice(0, 1),
+      results: [activeMcpChart.evidence],
+      mcp_chart: {
+        analysis_id: mcpAnalysis.analysis_id,
+        asset_name: activeMcpChart.asset_name,
+        caption: `${result.region ? `${result.region} ` : ""}${chartLabel}`,
+        chart: activeMcpChart.chart as McpChartSpec["chart"],
+      },
+    });
+  };
 
   return <div className="query-message">
     <div className="grounding-line">
@@ -1649,7 +1702,30 @@ function QueryMessage({
       </div>}
       {activeMcpChart && <>
         <img src={activeMcpChart.chart_url} alt={`MCP ${mcpChartLabel(activeMcpChart.chart)}`} />
-        <p>{activeMcpChart.reason}</p>
+        {activeMcpChart.analysis && <div className="mcp-grounded-analysis">
+          <small><Check size={13} /> 실제 데이터 기반 분석</small>
+          <p>{activeMcpChart.analysis}</p>
+        </div>}
+        <p className="mcp-chart-reason">{activeMcpChart.reason}</p>
+        {activeMcpChart.grounded === true
+          && activeMcpChart.asset_name
+          && activeMcpChart.analysis
+          && activeMcpChart.evidence
+          && <button
+            type="button"
+            className={`mcp-report-toggle ${activeMcpSelected ? "selected" : ""}`}
+            aria-label={
+              activeMcpSelected
+                ? "현재 MCP 차트를 보고서에서 제외"
+                : "현재 MCP 차트를 보고서에 추가"
+            }
+            onClick={toggleActiveMcpMaterial}
+          >
+            {activeMcpSelected
+              ? <BookMarked size={14} />
+              : <BookmarkPlus size={14} />}
+            {activeMcpSelected ? "보고서 자료에 담김" : "현재 그래프를 보고서에 추가"}
+          </button>}
       </>}
       <footer>
         {mcpAnalysis.dataset?.source === "duckdb_grid_raw" && <span className="mcp-dataset-scope">

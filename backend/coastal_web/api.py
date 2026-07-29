@@ -96,6 +96,28 @@ class SpatialImageReference(BaseModel):
     caption: str = Field(min_length=1, max_length=300)
 
 
+class McpChartReference(BaseModel):
+    analysis_id: str = Field(pattern=r"^[A-Fa-f0-9]{32}$")
+    asset_name: str = Field(
+        min_length=5,
+        max_length=180,
+        pattern=r"^[^/\\]+\.png$",
+    )
+    caption: str = Field(min_length=1, max_length=300)
+    chart: Literal[
+        "bar",
+        "stacked_bar",
+        "line",
+        "area",
+        "scatter",
+        "histogram",
+        "boxplot",
+        "violin",
+        "correlation_heatmap",
+        "pivot_heatmap",
+    ]
+
+
 class ReportMaterial(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     answer: str = Field(min_length=1, max_length=5000)
@@ -105,6 +127,7 @@ class ReportMaterial(BaseModel):
     queries: list[str] = Field(default_factory=list, max_length=10)
     results: list[ReportResultTable] = Field(default_factory=list, max_length=10)
     spatial_image: SpatialImageReference | None = None
+    mcp_chart: McpChartReference | None = None
 
 
 class SpatialExportRequest(BaseModel):
@@ -298,6 +321,7 @@ def create_app(
         report_manager = report_manager or ReportManager(
             output_root=settings.artifact_root / "jobs",
             spatial_export_root=spatial_root,
+            mcp_output_root=settings.artifact_root / "mcp",
             auto_start=not queue_enabled,
         )
         spatial_service = spatial_service or SpatialService(

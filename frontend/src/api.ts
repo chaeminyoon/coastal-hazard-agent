@@ -80,6 +80,10 @@ export type McpChart = {
   columns: string[];
   reason: string;
   chart_url: string;
+  asset_name?: string;
+  analysis?: string;
+  grounded?: boolean;
+  evidence?: QueryResult["results"][number];
 };
 
 export type McpAnalysisResult = McpChart & {
@@ -146,6 +150,12 @@ export type ReportMaterial = Pick<
   grounded: boolean;
   scope?: QueryResult["scope"];
   spatial_image?: SpatialImageReference;
+  mcp_chart?: {
+    analysis_id: string;
+    asset_name: string;
+    caption: string;
+    chart: McpChartSpec["chart"];
+  };
 };
 
 export type SpatialImageReference = {

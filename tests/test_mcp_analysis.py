@@ -131,6 +131,86 @@ def test_mcp_analysis_returns_multiple_chart_assets(tmp_path):
     assert result["chart_url"] == result["charts"][0]["chart_url"]
 
 
+def test_mcp_analysis_adds_grounded_korean_analysis_and_evidence(tmp_path):
+    def runner(command, **kwargs):
+        output_dir = Path(command[command.index("--output-dir") + 1])
+        chart_path = output_dir / "bar_region_score.png"
+        chart_path.write_bytes(b"png")
+        payload = {
+            "chart": "bar",
+            "columns": ["지역", "위험도"],
+            "reason": "지역별 위험도를 비교합니다.",
+            "output_path": str(chart_path),
+            "tool_calls": ["plot_bar"],
+            "tools_available": 60,
+        }
+        return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+
+    service = McpAnalysisService(
+        python_path=sys.executable,
+        output_root=tmp_path / "analyses",
+        runner=runner,
+    )
+
+    result = service.analyze(
+        "지역별 위험도를 비교해줘",
+        ["지역", "위험도"],
+        [["민락동", 72.5], ["광안동", 64.1], ["남천동", 68.4]],
+    )
+
+    chart = result["charts"][0]
+    assert chart["asset_name"] == "bar_region_score.png"
+    assert chart["grounded"] is True
+    assert "실제 데이터 3행" in chart["analysis"]
+    assert "위험도는 64.1~72.5 범위이고 평균은 68.33" in chart["analysis"]
+    assert "지역은 3개 범주" in chart["analysis"]
+    assert chart["evidence"] == {
+        "columns": ["근거 항목", "값"],
+        "rows": [
+            ["분석 행 수", 3],
+            ["위험도 최솟값", 64.1],
+            ["위험도 평균", 68.33],
+            ["위험도 최댓값", 72.5],
+            ["지역 범주 수", 3],
+        ],
+    }
+
+
+def test_mcp_correlation_chart_identifies_strongest_data_relationship(tmp_path):
+    def runner(command, **kwargs):
+        output_dir = Path(command[command.index("--output-dir") + 1])
+        chart_path = output_dir / "correlation_heatmap.png"
+        chart_path.write_bytes(b"png")
+        payload = {
+            "chart": "correlation_heatmap",
+            "columns": ["강풍 (m/s)", "침수면적 (m²)", "고령인구 (명)"],
+            "reason": "수치형 변수의 상관관계를 비교합니다.",
+            "output_path": str(chart_path),
+            "tool_calls": ["plot_correlation_heatmap"],
+            "tools_available": 60,
+        }
+        return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+
+    service = McpAnalysisService(
+        python_path=sys.executable,
+        output_root=tmp_path / "analyses",
+        runner=runner,
+    )
+
+    result = service.analyze(
+        "원자료 상관관계를 분석해줘",
+        ["강풍 (m/s)", "침수면적 (m²)", "고령인구 (명)"],
+        [[1, 10, 4], [2, 20, 3], [3, 30, 2], [4, 40, 1]],
+    )
+
+    chart = result["charts"][0]
+    assert "강풍 (m/s)과 침수면적 (m²)의 상관계수는 1" in chart["analysis"]
+    assert chart["evidence"]["rows"][-1] == [
+        "강풍 (m/s)–침수면적 (m²) 상관계수",
+        1,
+    ]
+
+
 def test_mcp_analysis_rejects_output_outside_run_directory(tmp_path):
     outside = tmp_path / "outside.png"
     outside.write_bytes(b"png")

@@ -1440,6 +1440,65 @@ def test_report_endpoint_accepts_selected_result_with_full_grid_columns():
     assert created.status_code == 202
 
 
+def test_report_endpoint_preserves_valid_mcp_chart_reference():
+    class CapturingReportManager(FakeReportManager):
+        def __init__(self):
+            self.options = None
+
+        def create(self, options, owner_id=None):
+            self.options = options
+            return {"job_id": "job-1", "status": "queued"}
+
+    manager = CapturingReportManager()
+    created = _client(report_manager=manager).post(
+        "/api/reports",
+        json={
+            "region": "부산광역시 수영구",
+            "materials": [{
+                "question": "MCP 상관관계 분석",
+                "answer": "실제 데이터 213행을 분석했습니다.",
+                "grounded": True,
+                "mcp_chart": {
+                    "analysis_id": "a" * 32,
+                    "asset_name": "correlation_heatmap.png",
+                    "caption": "고위험 격자 원자료 상관관계",
+                    "chart": "correlation_heatmap",
+                },
+            }],
+        },
+    )
+
+    assert created.status_code == 202
+    assert manager.options["materials"][0]["mcp_chart"] == {
+        "analysis_id": "a" * 32,
+        "asset_name": "correlation_heatmap.png",
+        "caption": "고위험 격자 원자료 상관관계",
+        "chart": "correlation_heatmap",
+    }
+
+
+def test_report_endpoint_rejects_unsafe_mcp_chart_asset_name():
+    created = _client().post(
+        "/api/reports",
+        json={
+            "region": "부산광역시 수영구",
+            "materials": [{
+                "question": "MCP 상관관계 분석",
+                "answer": "검증된 분석입니다.",
+                "grounded": True,
+                "mcp_chart": {
+                    "analysis_id": "a" * 32,
+                    "asset_name": "../other-user/chart.png",
+                    "caption": "상관관계",
+                    "chart": "correlation_heatmap",
+                },
+            }],
+        },
+    )
+
+    assert created.status_code == 422
+
+
 def test_report_endpoint_rejects_material_without_grounding_state():
     created = _client().post(
         "/api/reports",

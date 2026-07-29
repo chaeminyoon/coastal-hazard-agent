@@ -590,6 +590,62 @@ def test_report_manager_copies_selected_spatial_image_into_report(tmp_path):
     }
 
 
+def test_report_manager_copies_selected_mcp_chart_into_owned_report(tmp_path):
+    mcp_root = tmp_path / "mcp"
+    analysis_id = "a" * 32
+    chart_dir = mcp_root / "user-1" / analysis_id
+    chart_dir.mkdir(parents=True)
+    (chart_dir / "correlation_heatmap.png").write_bytes(b"mcp-chart")
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path / "jobs",
+        mcp_output_root=mcp_root,
+        auto_start=False,
+    )
+    created = manager.create(
+        {
+            "region": "부산광역시 수영구",
+            "make_hwpx": False,
+            "materials": [{
+                "question": "고위험 격자의 상관관계를 분석해줘",
+                "answer": (
+                    "실제 데이터 213행을 분석했다. "
+                    "강풍과 침수면적의 상관계수는 0.62이다."
+                ),
+                "region": "부산광역시 수영구",
+                "grounded": True,
+                "queries": ["SELECT raw factors FROM grid"],
+                "results": [{
+                    "columns": ["근거 항목", "값"],
+                    "rows": [["분석 행 수", 213], ["상관계수", 0.62]],
+                }],
+                "mcp_chart": {
+                    "analysis_id": analysis_id,
+                    "asset_name": "correlation_heatmap.png",
+                    "caption": "고위험 격자 원자료 상관관계",
+                    "chart": "correlation_heatmap",
+                },
+            }],
+        },
+        owner_id="user-1",
+    )
+
+    manager.run(created["job_id"])
+
+    markdown = manager.file(created["job_id"], "md").read_text(encoding="utf-8")
+    copied = manager.asset(created["job_id"], "selected_mcp_1.png")
+    assert copied is not None
+    assert copied.read_bytes() == b"mcp-chart"
+    assert "강풍과 침수면적의 상관계수는 0.62이다." in markdown
+    assert (
+        "![고위험 격자 원자료 상관관계]"
+        "(../figures/selected_mcp_1.png)"
+    ) in markdown
+    assert manager.get(created["job_id"])["result"]["material_images"] == {
+        "고위험 격자 원자료 상관관계": str(copied)
+    }
+
+
 def test_report_manager_rebuilds_hwpx_with_selected_spatial_images(tmp_path, monkeypatch):
     manager = ReportManager(
         graph_factory=FakeGraph,
