@@ -48,6 +48,9 @@ button { color: inherit; }
 .login-panel button:disabled { opacity: .65; cursor: wait; }
 .login-panel form > small { display: block; margin-top: 20px; color: #788ba1; font-size: 13px; line-height: 1.6; text-align: center; }
 .login-error { margin-top: 16px; padding: 11px 12px; color: #a03b4b; background: #fff1f3; border: 1px solid #f1cbd0; border-radius: 8px; font-size: 14px; line-height: 1.5; }
+.reauth-overlay { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(5,22,48,.48); backdrop-filter: blur(7px); }
+.reauth-dialog { width: min(520px,100%); padding: 0; }
+.reauth-dialog form { width: 100%; }
 .account-menu { position: relative; }
 .account-summary { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 7px; text-align: left; background: #fff; border: 1px solid #dce5f2; border-radius: 10px; }
 .account-summary > span { width: 32px; height: 32px; display: grid; place-items: center; color: #fff; background: #0d58c7; border-radius: 9px; font-size: 12px; font-weight: 700; }

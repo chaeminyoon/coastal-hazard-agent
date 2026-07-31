@@ -87,6 +87,57 @@ describe("coastal chat workspace", () => {
     );
   });
 
+  it("keeps the active workspace mounted while an expired session is reauthenticated", async () => {
+    let regionRequests = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") {
+        regionRequests += 1;
+        return regionRequests === 1
+          ? errorResponse({ detail: "로그인이 필요합니다." }, 401)
+          : response(regions);
+      }
+      if (url === "/api/auth/login") return response({
+        user: { id: "admin-1", username: "coastal-admin", role: "admin" },
+        csrf_token: "csrf-token",
+      });
+      if (url === "/api/queries") return response({
+        question: "현재 분석을 유지해줘",
+        region: "부산광역시 수영구",
+        answer: "현재 분석 결과입니다.",
+        queries: ["SELECT 1"],
+        results: [],
+        grounded: true,
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "관리자 로그인" });
+    fireEvent.change(screen.getByLabelText("아이디"), { target: { value: "coastal-admin" } });
+    fireEvent.change(screen.getByLabelText("비밀번호"), { target: { value: "admin-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "로그인" }));
+    await screen.findByRole("heading", { name: "연안재해 에이전트" });
+
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "현재 분석을 유지해줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await screen.findByText("현재 분석 결과입니다.");
+
+    act(() => window.dispatchEvent(new Event("coastal:unauthorized")));
+
+    expect(await screen.findByRole("dialog", { name: "세션 재인증" })).toBeInTheDocument();
+    expect(screen.getByText("현재 분석 결과입니다.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("아이디"), { target: { value: "coastal-admin" } });
+    fireEvent.change(screen.getByLabelText("비밀번호"), { target: { value: "admin-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "다시 로그인" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "세션 재인증" })).not.toBeInTheDocument());
+    expect(screen.getByText("현재 분석 결과입니다.")).toBeInTheDocument();
+  });
+
   it("lets an admin create and disable users from the account panel", async () => {
     const users = [{
       id: "user-1",

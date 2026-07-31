@@ -837,10 +837,14 @@ function App() {
     window.addEventListener("mouseup", stop);
   };
 
-  if (authRequired) {
+  const handleAuthenticated = async (user: AuthUser) => {
+    setAuthUser(user);
+    await loadRegions();
+  };
+
+  if (authRequired && !authUser) {
     return <LoginScreen onAuthenticated={async (user) => {
-      setAuthUser(user);
-      await loadRegions();
+      await handleAuthenticated(user);
     }} />;
   }
 
@@ -949,6 +953,7 @@ function App() {
               <button type="button" onClick={async () => {
                 await api.logout();
                 setAccountOpen(false);
+                setAuthUser(null);
                 setAuthRequired(true);
               }}>로그아웃</button>
             </div>}
@@ -1062,11 +1067,18 @@ function App() {
         onDelete={deleteConversation}
       />}
       {adminOpen && <AdminUserPanel onClose={() => setAdminOpen(false)} />}
+      {authRequired && authUser && <LoginScreen reauth onAuthenticated={handleAuthenticated} />}
     </div>
   );
 }
 
-function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => Promise<void> }) {
+function LoginScreen({
+  onAuthenticated,
+  reauth = false,
+}: {
+  onAuthenticated: (user: AuthUser) => Promise<void>;
+  reauth?: boolean;
+}) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -1087,6 +1099,35 @@ function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUser) =>
     }
   };
 
+  const form = <form onSubmit={submit}>
+    <div className="login-kicker">{reauth ? "SESSION EXPIRED" : "SECURE WORKSPACE"}</div>
+    <h2>{reauth ? "세션을 다시 연결해 주세요" : "관리자 로그인"}</h2>
+    <p>{reauth
+      ? "작성 중인 내용은 그대로 유지됩니다. 다시 로그인하면 현재 작업을 이어갈 수 있습니다."
+      : "승인된 계정으로 연안재해 에이전트에 접속하세요."}</p>
+    <label>
+      <span>아이디</span>
+      <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required />
+    </label>
+    <label>
+      <span>비밀번호</span>
+      <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required />
+    </label>
+    {error && <div className="login-error" role="alert">{error}</div>}
+    <button type="submit" disabled={submitting}>{submitting ? "확인 중…" : reauth ? "다시 로그인" : "로그인"}</button>
+    <small>{reauth
+      ? "재인증하는 동안 현재 대화와 분석 화면은 닫히지 않습니다."
+      : "접속 기록과 분석 작업은 계정별로 안전하게 분리·저장됩니다."}</small>
+  </form>;
+
+  if (reauth) {
+    return <div className="reauth-overlay">
+      <section className="login-panel reauth-dialog" role="dialog" aria-modal="true" aria-label="세션 재인증">
+        {form}
+      </section>
+    </div>;
+  }
+
   return <main className="login-shell">
     <section className="login-brand" aria-label="서비스 소개">
       <img src={new URL("../../ci(white).png", import.meta.url).href} alt="GeoSR" />
@@ -1097,22 +1138,7 @@ function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUser) =>
       </div>
     </section>
     <section className="login-panel">
-      <form onSubmit={submit}>
-        <div className="login-kicker">SECURE WORKSPACE</div>
-        <h2>관리자 로그인</h2>
-        <p>승인된 계정으로 연안재해 에이전트에 접속하세요.</p>
-        <label>
-          <span>아이디</span>
-          <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required />
-        </label>
-        <label>
-          <span>비밀번호</span>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required />
-        </label>
-        {error && <div className="login-error" role="alert">{error}</div>}
-        <button type="submit" disabled={submitting}>{submitting ? "확인 중…" : "로그인"}</button>
-        <small>접속 기록과 분석 작업은 계정별로 안전하게 분리·저장됩니다.</small>
-      </form>
+      {form}
     </section>
   </main>;
 }
