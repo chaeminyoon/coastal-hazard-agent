@@ -431,6 +431,143 @@ describe("coastal chat workspace", () => {
     expect(await screen.findByText("작성 중")).toBeInTheDocument();
   });
 
+  it("does not force the chat scroll position when a report stage is refreshed", async () => {
+    const scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
+    let stageCompleted: (() => void) | undefined;
+    let reportReads = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-scroll", status: "queued" });
+      }
+      if (url === "/api/reports/job-scroll") {
+        reportReads += 1;
+        return response({
+          job_id: "job-scroll",
+          status: "running",
+          stage: reportReads === 1 ? "ingest" : "analyze",
+          progress: reportReads === 1 ? 0 : 1,
+          result: {},
+          errors: [],
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener(type: string, listener: () => void) {
+        if (type === "stage_completed") stageCompleted = listener;
+      }
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByText("작성 중")).toBeInTheDocument();
+    await waitFor(() => expect(reportReads).toBe(1));
+    const callsAfterMessageAppend = scrollIntoView.mock.calls.length;
+
+    act(() => stageCompleted?.());
+
+    await waitFor(() => expect(reportReads).toBe(2));
+    await waitFor(() => expect(document.querySelector(".stage-track .active small")).toHaveTextContent("분석"));
+    expect(scrollIntoView).toHaveBeenCalledTimes(callsAfterMessageAppend);
+  });
+
+  it("uses an accessible, consistently aligned report stage list", async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-progress", status: "queued" });
+      }
+      if (url === "/api/reports/job-progress") return response({
+        job_id: "job-progress",
+        status: "running",
+        stage: "analyze",
+        progress: 1,
+        result: {},
+        errors: [],
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    const stageList = await screen.findByRole("list", { name: "보고서 작업 단계" });
+    const stages = within(stageList).getAllByRole("listitem");
+    expect(stages).toHaveLength(7);
+    expect(stages[1]).toHaveAttribute("aria-current", "step");
+    expect(stages[1].querySelector(".stage-number")).toHaveTextContent("2");
+    expect(stages[1].querySelector(".stage-label")).toHaveTextContent("분석");
+  });
+
+  it("opens a report chart in an image dialog and closes it with Escape", async () => {
+    const completedJob = {
+      job_id: "job-figures",
+      status: "completed",
+      stage: "convert",
+      progress: 7,
+      result: {
+        report_md_path: "report.md",
+        figures: {
+          risk_map: "risk_map.png",
+          factor_lift: "factor_lift.png",
+        },
+      },
+      errors: [],
+    };
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-figures", status: "queued" });
+      }
+      if (url === "/api/reports/job-figures") return response(completedJob);
+      if (url === "/api/reports/job-figures/preview") return response({ markdown: "# 보고서" });
+      if (url === "/api/reports/job-figures/provenance") return response([]);
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "요인별 고위험 격자 비교 크게 보기" }));
+
+    const dialog = screen.getByRole("dialog", { name: "요인별 고위험 격자 비교" });
+    expect(dialog.closest(".figure-lightbox")?.parentElement).toBe(document.body);
+    expect(within(dialog).getByRole("img", { name: "요인별 고위험 격자 비교 확대 이미지" }))
+      .toHaveAttribute("src", "/api/reports/job-figures/assets/factor_lift.png");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "요인별 고위험 격자 비교" })).not.toBeInTheDocument();
+  });
+
   it("cancels a running queued report from the chat card", async () => {
     let reportStatus = "running";
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {

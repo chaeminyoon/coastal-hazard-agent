@@ -1,4 +1,5 @@
 import { CSSProperties, FormEvent, isValidElement, KeyboardEvent, lazy, MouseEvent as ReactMouseEvent, ReactNode, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import { downloadInBrowser } from "./download";
 import {
@@ -20,6 +21,7 @@ import {
   Link2,
   Map,
   MapPinned,
+  Maximize2,
   MessageSquare,
   PanelLeft,
   Plus,
@@ -302,7 +304,7 @@ function App() {
 
   useEffect(() => {
     streamEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages]);
+  }, [messages.length]);
 
   useEffect(() => () => eventSources.current.forEach((source) => source.close()), []);
 
@@ -1989,12 +1991,18 @@ function ReportMessage({
         {completed ? "완료" : failed ? "실패" : cancelled ? "취소됨" : cancelling ? "취소 중" : "작성 중"}
       </span>
     </div>
-    <div className="stage-track">
+    <div className="stage-track" role="list" aria-label="보고서 작업 단계">
       {STAGES.map(([key, label], index) => {
         const done = job.progress > index;
         const active = job.stage === key && job.status === "running";
-        return <div className={`${done ? "done" : ""} ${active ? "active" : ""}`} key={key}>
-          <span>{done ? <Check size={12} /> : index + 1}</span><small>{label}</small>
+        return <div
+          className={`${done ? "done" : ""} ${active ? "active" : ""}`}
+          key={key}
+          role="listitem"
+          aria-current={active ? "step" : undefined}
+        >
+          <span className="stage-number">{done ? <Check size={14} /> : index + 1}</span>
+          <small className="stage-label">{label}</small>
         </div>;
       })}
     </div>
@@ -2224,22 +2232,73 @@ function EvidencePanel({
   </aside>;
 }
 
+const FIGURE_LABELS: Record<string, string> = {
+  factor_lift: "요인별 고위험 격자 비교",
+  factor_grid_map: "평가항목별 격자 분포",
+  grade_dist: "위험등급 분포",
+  grade_stack: "요인별 등급 구성",
+  region_ranking: "지역별 고위험 비율",
+};
+
 function InlineFigures({ figures, jobId }: { figures: Record<string, string>; jobId: string }) {
   const entries = Object.entries(figures);
   const riskMap = entries.find(([key]) => key === "risk_map");
   const charts = entries.filter(([key]) => key !== "risk_map");
   const assetUrl = (path: string) => `/api/reports/${jobId}/assets/${path.replaceAll("\\", "/").split("/").pop()}`;
+  const [expanded, setExpanded] = useState<{ label: string; url: string } | null>(null);
 
-  return <div className="inline-visuals">
-    {riskMap && <figure className="spatial-figure">
-      <img src={assetUrl(riskMap[1])} alt="GPKG 기반 연안재해 위험지도" />
-      <figcaption><span><Layers3 size={14} /> GPKG SPATIAL LAYER</span><strong>연안재해 위험도 공간 분포</strong></figcaption>
-    </figure>}
-    {charts.length > 0 && <div className="chart-strip">{charts.map(([key, path]) => <figure key={key}>
-      <img src={assetUrl(path)} alt={key} />
-      <figcaption>{key.replaceAll("_", " ")}</figcaption>
-    </figure>)}</div>}
-  </div>;
+  useEffect(() => {
+    if (!expanded) return;
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setExpanded(null);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [expanded]);
+
+  return <>
+    <div className="inline-visuals">
+      {riskMap && <figure className="spatial-figure">
+        <img src={assetUrl(riskMap[1])} alt="GPKG 기반 연안재해 위험지도" />
+        <figcaption><span><Layers3 size={14} /> GPKG SPATIAL LAYER</span><strong>연안재해 위험도 공간 분포</strong></figcaption>
+      </figure>}
+      {charts.length > 0 && <div className="chart-strip">{charts.map(([key, path]) => {
+        const label = FIGURE_LABELS[key] || key.replaceAll("_", " ");
+        const url = assetUrl(path);
+        return <figure key={key}>
+          <button
+            type="button"
+            className="chart-preview"
+            aria-label={`${label} 크게 보기`}
+            onClick={() => setExpanded({ label, url })}
+          >
+            <img src={url} alt={`${label} 미리보기`} />
+            <span className="chart-zoom-hint" aria-hidden="true"><Maximize2 size={14} /> 크게 보기</span>
+          </button>
+          <figcaption>{label}</figcaption>
+        </figure>;
+      })}</div>}
+    </div>
+    {expanded && createPortal(<div
+      className="figure-lightbox"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) setExpanded(null);
+      }}
+    >
+      <section className="figure-dialog" role="dialog" aria-modal="true" aria-label={expanded.label}>
+        <header>
+          <div><small>REPORT VISUAL</small><strong>{expanded.label}</strong></div>
+          <button type="button" autoFocus aria-label="확대 그래프 닫기" onClick={() => setExpanded(null)}>
+            닫기
+          </button>
+        </header>
+        <div className="figure-dialog-canvas">
+          <img src={expanded.url} alt={`${expanded.label} 확대 이미지`} />
+        </div>
+        <footer><Maximize2 size={15} /> 그래프를 원본 비율로 확대해 표시합니다.</footer>
+      </section>
+    </div>, document.body)}
+  </>;
 }
 
 export default App;
