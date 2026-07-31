@@ -141,6 +141,10 @@ function storedSpatialWidth() {
   return Number.isFinite(value) ? Math.min(900, Math.max(520, value)) : 640;
 }
 
+function isSpatialDisplayRequest(prompt: string) {
+  return /(지도|공간분석|공간\s*분석|위치|시각화|격자.{0,8}(보여|표시)|분포.{0,8}(보여|표시))/.test(prompt);
+}
+
 function isChatMessage(value: unknown): value is ChatMessage {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<ChatMessage>;
@@ -661,8 +665,7 @@ function App() {
       patchMessage(id, { kind: "query", query });
       const mapSelection = queryMapSelection(query, queryContext.grades);
       const shouldSyncMap = spatialOpen
-        || /(지도|공간|위치|지역|읍면동|고위험|등급)/.test(question)
-        || mapSelection.focusNames.length > 0;
+        || isSpatialDisplayRequest(question);
       if (shouldSyncMap) {
         setSpatialRegion(query.region || queryRegion);
         setSpatialContext(question);
@@ -924,11 +927,6 @@ function App() {
         text: "선택 지역의 GPKG 공간분석을 열었습니다.",
       }]);
     } else {
-      if (/(지도|공간|위치|지역|읍면동|고위험|등급)/.test(prompt)) {
-        setSpatialContext(prompt);
-        setSpatialGrades(nextAnalysisContext.grades);
-        setSpatialOpen(true);
-      }
       await askData(prompt, targetRegion, history, nextAnalysisContext);
     }
     setSending(false);

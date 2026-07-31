@@ -10,6 +10,11 @@ from typing import Any
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
+try:
+    from .mcp_policy import normalize_plot_parameters
+except ImportError:
+    from mcp_policy import normalize_plot_parameters
+
 REQUIRED_TOOLS = {"recommend_visualizations", "plot_auto"}
 CUSTOM_CHART_LABELS = {
     "bar": "막대 차트",
@@ -222,6 +227,7 @@ def _custom_tool_call(
         )
         if column
     ]))
+    arguments = normalize_plot_parameters(arguments, columns)
     reason = f"선택한 열을 기준으로 생성한 {CUSTOM_CHART_LABELS[chart]}입니다."
     return tool_name, arguments, columns, reason
 
@@ -296,6 +302,7 @@ async def run(
                         "csv_path": str(csv_path),
                         "column": label,
                         "y_column": value,
+                        "agg": "mean",
                         "interactive": False,
                         "title": title,
                     },
@@ -333,6 +340,7 @@ async def run(
                 if not tool_name or tool_name not in tool_names or not tool_name.startswith("plot_"):
                     continue
                 columns = recommendation.get("columns", [])
+                params = normalize_plot_parameters(params, columns)
                 if len(set(columns)) != len(columns):
                     continue
                 if pair and recommendation.get("chart") == "bar" and set(columns).issubset(set(pair)):

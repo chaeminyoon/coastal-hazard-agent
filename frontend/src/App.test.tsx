@@ -1149,6 +1149,38 @@ describe("coastal chat workspace", () => {
     expect(turn.querySelector(".avatar")).not.toBeInTheDocument();
   });
 
+  it("does not open the map for a general regional risk question", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "고위험 지역과 등급을 알려줘",
+        region: "부산광역시 수영구",
+        answer: "남천2동은 5등급입니다.",
+        queries: ["SELECT ADM_NM, grade FROM grid"],
+        results: [{
+          columns: ["ADM_NM", "위험성지수_등급"],
+          rows: [["남천2동", 5]],
+        }],
+        grounded: true,
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "고위험 지역과 등급을 알려줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByText("남천2동은 5등급입니다.")).toBeInTheDocument();
+    await act(async () => new Promise((resolve) => window.setTimeout(resolve, 100)));
+    expect(document.querySelector(".spatial-studio")).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/api/spatial/"))).toBe(false);
+  });
+
   it("synchronizes query result places and grades to the live GPKG map", async () => {
     const fetchMock = vi.fn((url: string) => {
       if (url === "/api/regions") return response(regions);

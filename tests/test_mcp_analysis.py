@@ -6,6 +6,18 @@ from pathlib import Path
 import pytest
 
 from coastal_web.mcp_analysis import McpAnalysisService
+from coastal_web.mcp_policy import normalize_plot_parameters
+
+
+def test_mcp_plot_policy_replaces_sum_for_non_additive_physical_units():
+    assert normalize_plot_parameters(
+        {"agg": "sum", "y_column": "강풍 (m/s)"},
+        ["지역", "강풍 (m/s)"],
+    )["agg"] == "mean"
+    assert normalize_plot_parameters(
+        {"agg": "sum", "y_column": "고위험 격자 수 (개)"},
+        ["지역", "고위험 격자 수 (개)"],
+    )["agg"] == "sum"
 
 
 def test_mcp_analysis_writes_query_result_and_runs_utf8_bridge(tmp_path):

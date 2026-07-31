@@ -65,6 +65,11 @@ describe("isReportRequest", () => {
   it("recognizes the compact report command", () => {
     expect(isReportRequest("/보고서작성")).toBe(true);
   });
+
+  it("does not create a report when the user explicitly negates the action", () => {
+    expect(isReportRequest("보고서는 만들지 말고 핵심만 요약해줘")).toBe(false);
+    expect(isReportRequest("보고서를 생성하지 않고 결과만 알려줘")).toBe(false);
+  });
 });
 
 describe("region display names", () => {
