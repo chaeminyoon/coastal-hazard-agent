@@ -1,10 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+// @ts-expect-error Vitest runs this regression check in Node; production code does not import node:fs.
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App, { SpatialSelectionMessage } from "./App";
 import { api } from "./api";
 
 const regions = [{ name: "부산광역시", districts: ["수영구", "해운대구"] }];
+const stylesheet = readFileSync("src/styles.css", "utf8");
 
 function response(body: unknown) {
   return Promise.resolve({ ok: true, json: async () => body });
@@ -392,6 +395,22 @@ describe("coastal chat workspace", () => {
     expect(icon).toBeInTheDocument();
     expect(getComputedStyle(icon).display).not.toBe("none");
     expect(screen.getByRole("link", { name: "연안재해 에이전트 새로고침" })).toHaveAttribute("href", "/");
+  });
+
+  it("keeps functional icons visible outside the navigation pane", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => response(regions)));
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const icon = document.querySelector(".composer-sources .lucide") as SVGElement;
+    expect(icon).toBeInTheDocument();
+    expect(getComputedStyle(icon).display).not.toBe("none");
+  });
+
+  it("does not hide icons or override all component typography globally", () => {
+    expect(stylesheet).toContain("Accessible typography");
+    expect(stylesheet).not.toMatch(/\.lucide\s*\{[^}]*display\s*:\s*none/i);
+    expect(stylesheet).not.toMatch(/body\s*\*/i);
   });
 
   it("uses equal left-aligned region fields and removes district qualifiers from labels", async () => {

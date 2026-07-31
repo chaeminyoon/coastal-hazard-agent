@@ -252,7 +252,7 @@ td { color: #344d68; }
 .stage-track > div { position: relative; display: grid; grid-template-rows: 36px auto; justify-items: center; align-items: center; gap: 8px; min-width: 0; color: #8799ac; }
 .stage-track > div:not(:last-child)::after { content: ""; position: absolute; height: 2px; left: calc(50% + 21px); right: calc(-50% + 21px); top: 17px; background: #dfe7f0; }
 .stage-track > div.done:not(:last-child)::after { background: #79acec; }
-.stage-track .stage-number { width: 36px; height: 36px; z-index: 1; display: grid; place-items: center; box-sizing: border-box; color: #60758b; background: #eef2f7; border: 1px solid #d7e1eb; border-radius: 50%; font-size: 16px !important; font-weight: 700 !important; line-height: 1 !important; font-variant-numeric: tabular-nums; }
+.stage-track .stage-number { width: 36px; height: 36px; z-index: 1; display: grid; place-items: center; box-sizing: border-box; color: #60758b; background: #eef2f7; border: 1px solid #d7e1eb; border-radius: 50%; font-size: 16px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 .stage-track .done span { color: white; background: var(--blue); border-color: var(--blue); }.stage-track .active span { color: var(--blue); background: white; border-color: var(--blue); box-shadow: 0 0 0 4px #eaf3ff; }
 .stage-track .stage-label { color: inherit; font-size: 16px !important; font-weight: 700 !important; line-height: 1.5 !important; text-align: center; white-space: nowrap; }
 .data-trace { display: flex; align-items: center; gap: 6px; padding: 8px 10px; color: #5b7390; background: #f6f9fd; border-radius: 7px; font-size: 9px; }
@@ -1308,23 +1308,29 @@ body {
 /* Accessible typography and adjustable desktop panes */
 html,
 body,
-body * {
-  font-family: "Pretendard GOV", Pretendard, "Malgun Gothic", sans-serif !important;
-  font-size: 16px !important;
-  font-weight: 400 !important;
-  line-height: 1.5 !important;
+button,
+input,
+textarea,
+select {
+  font-family: "Pretendard GOV", Pretendard, "Malgun Gothic", sans-serif;
+}
+
+html,
+body {
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+button,
+input,
+textarea,
+select {
+  line-height: 1.5;
 }
 
 body :where(strong, b, h1, h2, h3, h4, h5, h6, th) {
-  font-weight: 700 !important;
-}
-
-body :where(h1, h3, h4, h5, h6) {
-  font-size: 20px !important;
-}
-
-body h2 {
-  font-size: 24px !important;
+  font-weight: 700;
 }
 
 .pane-resizer {
@@ -1418,15 +1424,8 @@ body h2 {
   }
 }
 
-/* Fixed navigation, icon-free controls, and selectable MCP visualizations */
-.lucide {
-  display: none !important;
-}
-
-.chat-sidebar .lucide {
-  display: block !important;
-  flex: 0 0 auto;
-}
+/* Fixed navigation and selectable MCP visualizations */
+.chat-sidebar .lucide { flex: 0 0 auto; }
 
 :where(
   .avatar,
@@ -1494,7 +1493,7 @@ body h2 {
 }
 
 .starter-grid button {
-  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-columns: 27px 24px minmax(0, 1fr) 18px;
 }
 
 .welcome-hero {
@@ -1857,6 +1856,66 @@ body h2 {
 
 .chat-main.spatial-active .starter-grid {
   grid-template-columns: minmax(0, 1fr);
+}
+
+/* Readable component scale without overriding compact map metadata */
+.new-chat,
+.thread-item,
+.history-launch strong,
+.source-card > div {
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.sidebar-section > small,
+.history-launch small,
+.source-card p,
+.source-card > span,
+.sidebar-foot {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.chat-title h1 {
+  font-size: 20px;
+  line-height: 1.5;
+}
+
+.region-picker select,
+.header-map-button,
+.spatial-launch strong {
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.welcome-copy > p,
+.plain-message,
+.message-error,
+.inline-analysis p,
+.mcp-analysis-result p,
+.markdown-preview p,
+.markdown-preview li,
+.chat-composer textarea {
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.starter-grid strong,
+.turn-meta strong,
+.card-title,
+.report-intro strong {
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.starter-grid small,
+.command-strip button,
+.composer-sources span,
+.composer-note,
+.report-intro p,
+.status-badge {
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 @media (min-width: 921px) {
