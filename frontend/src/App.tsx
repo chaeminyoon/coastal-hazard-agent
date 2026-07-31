@@ -419,6 +419,11 @@ function App() {
       const savedRegion = authenticated
         ? readStorage(regionStorageKey(authenticated.id))
         : null;
+      if (authenticated && !savedRegion) {
+        setSido("");
+        setDistrict("");
+        return;
+      }
       const [savedSido, ...savedDistrictParts] = savedRegion?.split(" ") || [];
       const savedDistrict = savedDistrictParts.join(" ");
       const initial = items.find((item) => (

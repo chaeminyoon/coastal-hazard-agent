@@ -188,6 +188,8 @@ describe("coastal chat workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "로그인" }));
 
     expect(await screen.findByRole("heading", { name: "연안재해 에이전트" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "시·도" })).toHaveValue("");
+    expect(screen.queryByRole("combobox", { name: "시·군·구" })).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/auth/login",
       expect.objectContaining({ method: "POST", credentials: "same-origin" }),

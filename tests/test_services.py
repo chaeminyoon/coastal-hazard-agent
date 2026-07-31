@@ -8,6 +8,7 @@ WEB_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WEB_ROOT / "backend"))
 
 from coastal_web.services import (  # noqa: E402
+    MAP_FONT_CANDIDATES,
     QueryService,
     ReportManager,
     SpatialService,
@@ -24,6 +25,12 @@ class FakeEngine:
                 ("전라남도", "여수시"),
             ]
         return ["지역", "고위험비율"], [("남천2동", 21.4)]
+
+
+def test_map_font_candidates_include_the_linux_container_install_path():
+    assert Path(
+        "/usr/local/share/fonts/truetype/pretendard-gov/PretendardGOV-Regular.otf"
+    ) in MAP_FONT_CANDIDATES
 
 
 def test_query_service_returns_regions_and_raw_query_results():

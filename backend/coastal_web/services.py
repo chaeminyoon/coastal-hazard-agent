@@ -18,6 +18,14 @@ MCP_OUTPUT_ROOT = WEB_ROOT / "outputs" / "mcp"
 SPATIAL_ANNOTATION_ROOT = WEB_ROOT / "outputs" / "annotations"
 DEFAULT_AGENT_ROOT = WEB_ROOT.parent / "2026-에이전트"
 STAGES = ["ingest", "analyze", "visualize", "narrate", "verify", "compose", "convert"]
+MAP_FONT_CANDIDATES = (
+    Path("C:/Windows/Fonts/PretendardGOV-Regular.otf"),
+    Path("/usr/local/share/fonts/truetype/pretendard-gov/PretendardGOV-Regular.otf"),
+    Path("/usr/local/share/fonts/PretendardGOV-Regular.otf"),
+    Path("/usr/share/fonts/truetype/pretendard/PretendardGOV-Regular.otf"),
+    Path("/usr/share/fonts/truetype/nanum/NanumGothic.ttf"),
+    Path("C:/Windows/Fonts/malgun.ttf"),
+)
 PUBLIC_KEYS = {
     "region_label",
     "stats",
@@ -662,13 +670,10 @@ class SpatialService:
 
         user_fonts = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Fonts"
         font_path = next((path for path in (
-            Path("C:/Windows/Fonts/PretendardGOV-Regular.otf"),
+            MAP_FONT_CANDIDATES[0],
             user_fonts / "PretendardGOV-Regular.otf",
             user_fonts / "Pretendard-Regular.otf",
-            Path("C:/Windows/Fonts/malgun.ttf"),
-            Path("/usr/local/share/fonts/PretendardGOV-Regular.otf"),
-            Path("/usr/share/fonts/truetype/pretendard/PretendardGOV-Regular.otf"),
-            Path("/usr/share/fonts/truetype/nanum/NanumGothic.ttf"),
+            *MAP_FONT_CANDIDATES[1:],
         ) if path.is_file()), None)
         font = FontProperties(fname=font_path) if font_path else FontProperties()
         colors = {"1": "#22a06b", "2": "#86b94c", "3": "#f3c84b", "4": "#f48a42", "5": "#df4054"}
