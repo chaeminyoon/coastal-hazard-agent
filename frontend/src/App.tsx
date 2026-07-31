@@ -271,6 +271,7 @@ function App() {
   const [spatialWidth, setSpatialWidth] = useState(640);
   const streamEnd = useRef<HTMLDivElement | null>(null);
   const eventSources = useRef<EventSource[]>([]);
+  const reportPollers = useRef<globalThis.Map<string, number>>(new globalThis.Map());
 
   const loadRegions = async () => {
     try {
@@ -306,7 +307,11 @@ function App() {
     streamEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length]);
 
-  useEffect(() => () => eventSources.current.forEach((source) => source.close()), []);
+  useEffect(() => () => {
+    eventSources.current.forEach((source) => source.close());
+    reportPollers.current.forEach((timer) => window.clearTimeout(timer));
+    reportPollers.current.clear();
+  }, []);
 
   const selected = regions.find((item) => item.name === sido);
   const region = [sido, district].filter(Boolean).join(" ") || null;
@@ -432,7 +437,31 @@ function App() {
   const subscribeReport = (jobId: string, id: string) => {
     const source = new EventSource(`/api/reports/${jobId}/events`);
     eventSources.current.push(source);
+    const stopPolling = () => {
+      const timer = reportPollers.current.get(jobId);
+      if (timer !== undefined) window.clearTimeout(timer);
+      reportPollers.current.delete(jobId);
+    };
+    const poll = async () => {
+      try {
+        const report = await refreshReport(jobId, id);
+        if (["completed", "failed", "cancelled"].includes(report.status)) {
+          stopPolling();
+          source.close();
+          return;
+        }
+      } catch {
+        // Keep the report card recoverable through the next bounded poll.
+      }
+      const timer = window.setTimeout(poll, 3000);
+      reportPollers.current.set(jobId, timer);
+    };
+    const startPolling = () => {
+      if (reportPollers.current.has(jobId)) return;
+      void poll();
+    };
     const finish = () => {
+      stopPolling();
       void refreshReport(jobId, id);
       source.close();
     };
@@ -440,6 +469,7 @@ function App() {
     source.addEventListener("job_completed", finish);
     source.addEventListener("job_failed", finish);
     source.addEventListener("job_cancelled", finish);
+    source.addEventListener("error", startPolling);
   };
 
   const cancelReport = async (message: ChatMessage) => {

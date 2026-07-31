@@ -480,6 +480,55 @@ describe("coastal chat workspace", () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(callsAfterMessageAppend);
   });
 
+  it("polls the report status when the SSE connection fails", async () => {
+    let reportReads = 0;
+    let sseError: (() => void) | undefined;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-sse", status: "queued" });
+      }
+      if (url === "/api/reports/job-sse") {
+        reportReads += 1;
+        return response({
+          job_id: "job-sse",
+          status: reportReads === 1 ? "running" : "completed",
+          stage: reportReads === 1 ? "analyze" : "convert",
+          progress: reportReads === 1 ? 2 : 7,
+          result: reportReads === 1 ? {} : { report_md_path: "report.md" },
+          errors: [],
+        });
+      }
+      if (url === "/api/reports/job-sse/preview") return response({ markdown: "# 완료 보고서" });
+      if (url === "/api/reports/job-sse/provenance") return response([]);
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener(type: string, listener: () => void) {
+        if (type === "error") sseError = listener;
+      }
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByText("작성 중")).toBeInTheDocument();
+    expect(reportReads).toBe(1);
+
+    act(() => sseError?.());
+
+    await waitFor(() => expect(reportReads).toBe(2));
+    expect(await screen.findByText("완료")).toBeInTheDocument();
+    expect(await screen.findByText("완료 보고서")).toBeInTheDocument();
+  });
+
   it("uses an accessible, consistently aligned report stage list", async () => {
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       if (url === "/api/regions") return response(regions);
