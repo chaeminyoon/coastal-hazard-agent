@@ -106,6 +106,49 @@ type ChatMessage = {
 let messageSequence = 0;
 const messageId = () => `message-${++messageSequence}`;
 const newConversationId = () => `session-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+const conversationStorageKey = (userId: string) => `coastal:last-conversation:${userId}`;
+const regionStorageKey = (userId: string) => `coastal:last-region:${userId}`;
+const SPATIAL_WIDTH_STORAGE_KEY = "coastal:spatial-width";
+
+function readStorage(key: string) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // The workspace remains usable when browser storage is unavailable.
+  }
+}
+
+function removeStorage(key: string) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // The server-side conversation remains authoritative.
+  }
+}
+
+function storedSpatialWidth() {
+  const stored = readStorage(SPATIAL_WIDTH_STORAGE_KEY);
+  if (stored === null) return 640;
+  const value = Number(stored);
+  return Number.isFinite(value) ? Math.min(900, Math.max(520, value)) : 640;
+}
+
+function isChatMessage(value: unknown): value is ChatMessage {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<ChatMessage>;
+  return typeof candidate.id === "string"
+    && ["user", "assistant"].includes(candidate.role || "")
+    && ["text", "loading", "query", "comparison", "spatial", "report", "error"].includes(candidate.kind || "");
+}
+
 function queryContextPayload(context: AnalysisContext): AnalysisContext {
   if (!context.selection?.ftr_ids) return context;
   const { ftr_ids: _ftrIds, ...selection } = context.selection;
@@ -268,7 +311,7 @@ function App() {
   const [historyError, setHistoryError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [conversationId, setConversationId] = useState(newConversationId);
-  const [spatialWidth, setSpatialWidth] = useState(640);
+  const [spatialWidth, setSpatialWidth] = useState(storedSpatialWidth);
   const streamEnd = useRef<HTMLDivElement | null>(null);
   const eventSources = useRef<EventSource[]>([]);
   const reportPollers = useRef<globalThis.Map<string, number>>(new globalThis.Map());
@@ -277,18 +320,31 @@ function App() {
     id: string;
     payload: Parameters<typeof api.saveConversation>[1];
   } | null>(null);
+  const resumeAttemptedForUser = useRef<string | null>(null);
 
   const loadRegions = async () => {
     try {
       const items = await api.regions();
       setRegions(items);
-      setAuthUser(api.authState());
+      const authenticated = api.authState();
+      setAuthUser(authenticated);
       setAuthRequired(false);
       setLoadError("");
       if (!items.length) return;
-      const initial = items.find((item) => item.name === "부산광역시") || items[0];
+      const savedRegion = authenticated
+        ? readStorage(regionStorageKey(authenticated.id))
+        : null;
+      const [savedSido, ...savedDistrictParts] = savedRegion?.split(" ") || [];
+      const savedDistrict = savedDistrictParts.join(" ");
+      const initial = items.find((item) => (
+        item.name === savedSido && item.districts.includes(savedDistrict)
+      )) || items.find((item) => item.name === "부산광역시") || items[0];
       setSido(initial.name);
-      setDistrict(initial.districts.includes("수영구") ? "수영구" : initial.districts[0]);
+      setDistrict(
+        initial.name === savedSido && initial.districts.includes(savedDistrict)
+          ? savedDistrict
+          : initial.districts.includes("수영구") ? "수영구" : initial.districts[0],
+      );
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         setAuthRequired(true);
@@ -355,12 +411,18 @@ function App() {
       region,
       selection: current.region && current.region !== region ? null : current.selection,
     }));
-  }, [region]);
+    if (authUser && region) writeStorage(regionStorageKey(authUser.id), region);
+  }, [authUser, region]);
+
+  useEffect(() => {
+    writeStorage(SPATIAL_WIDTH_STORAGE_KEY, String(spatialWidth));
+  }, [spatialWidth]);
 
   useEffect(() => {
     const savedMessages = messages.filter((message) => message.kind !== "loading");
     const firstQuestion = savedMessages.find((message) => message.role === "user" && message.text)?.text;
     if (!firstQuestion) return;
+    if (authUser) writeStorage(conversationStorageKey(authUser.id), conversationId);
     const timer = window.setTimeout(() => {
       queueConversationSave(conversationId, {
         title: conversationTitle(displayRegionText(firstQuestion, region ? [region] : [])),
@@ -371,7 +433,7 @@ function App() {
       });
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [analysisContext, conversationId, materials, messages, region]);
+  }, [analysisContext, authUser, conversationId, materials, messages, region]);
 
   const patchMessage = (id: string, patch: Partial<ChatMessage>) => {
     setMessages((current) => current.map((message) => (
@@ -407,38 +469,13 @@ function App() {
     }
   };
 
-  const restoreConversation = async (id: string) => {
-    setHistoryLoading(true);
-    setHistoryError("");
-    try {
-      const session: ConversationSession = await api.conversation(id);
-      setConversationId(session.id);
-      setMessages(session.messages as ChatMessage[]);
-      setAnalysisContext(session.analysis_context);
-      setMaterials(session.materials.filter((material) => material.grounded === true));
-      if (session.region) {
-        const [restoredSido, ...districtParts] = session.region.split(" ");
-        setSido(restoredSido);
-        setDistrict(districtParts.join(" "));
-      } else {
-        setSido("");
-        setDistrict("");
-      }
-      setSpatialOpen(false);
-      setHistoryOpen(false);
-    } catch (error) {
-      setHistoryError(error instanceof Error ? error.message : "대화 세션을 불러오지 못했습니다.");
-    } finally {
-      setHistoryLoading(false);
-    }
-  };
-
   const deleteConversation = async (id: string) => {
     setHistoryError("");
     try {
       await api.deleteConversation(id);
       setHistoryEntries((current) => current.filter((entry) => entry.id !== id));
       if (id === conversationId) {
+        if (authUser) removeStorage(conversationStorageKey(authUser.id));
         setConversationId(newConversationId());
         setMessages([]);
         setMaterials([]);
@@ -504,6 +541,60 @@ function App() {
     source.addEventListener("job_cancelled", finish);
     source.addEventListener("error", startPolling);
   };
+
+  const restoreConversation = async (id: string, automatic = false) => {
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      const session: ConversationSession = await api.conversation(id);
+      const restoredMessages = session.messages.filter(isChatMessage);
+      setConversationId(session.id);
+      setMessages(restoredMessages);
+      setAnalysisContext(session.analysis_context);
+      setMaterials(session.materials.filter((material) => material.grounded === true));
+      if (session.region) {
+        const [restoredSido, ...districtParts] = session.region.split(" ");
+        setSido(restoredSido);
+        setDistrict(districtParts.join(" "));
+      } else {
+        setSido("");
+        setDistrict("");
+      }
+      setSpatialOpen(false);
+      setHistoryOpen(false);
+
+      for (const message of restoredMessages) {
+        if (message.kind !== "report" || !message.report?.job_id) continue;
+        try {
+          const report = await refreshReport(message.report.job_id, message.id);
+          if (["queued", "running", "cancel_requested"].includes(report.status)) {
+            subscribeReport(report.job_id, message.id);
+          }
+        } catch {
+          patchMessage(message.id, {
+            kind: "error",
+            text: "저장된 보고서 작업의 현재 상태를 불러오지 못했습니다.",
+          });
+        }
+      }
+    } catch (error) {
+      if (automatic && authUser) {
+        removeStorage(conversationStorageKey(authUser.id));
+        setLoadError(`마지막 대화를 불러오지 못했습니다: ${error instanceof Error ? error.message : "알 수 없는 오류"}`);
+      } else {
+        setHistoryError(error instanceof Error ? error.message : "대화 세션을 불러오지 못했습니다.");
+      }
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!authUser || resumeAttemptedForUser.current === authUser.id) return;
+    resumeAttemptedForUser.current = authUser.id;
+    const savedConversationId = readStorage(conversationStorageKey(authUser.id));
+    if (savedConversationId) void restoreConversation(savedConversationId, true);
+  }, [authUser?.id]);
 
   const cancelReport = async (message: ChatMessage) => {
     if (!message.report) return;

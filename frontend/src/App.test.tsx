@@ -20,6 +20,7 @@ function errorResponse(body: unknown, status = 422) {
 afterEach(() => {
   cleanup();
   api.clearAuthState();
+  localStorage.clear();
   vi.unstubAllGlobals();
 });
 
@@ -323,6 +324,86 @@ describe("coastal chat workspace", () => {
       })
         .analysis_context.selection),
     ).not.toHaveProperty("ftr_ids");
+  });
+
+  it("resumes the last conversation and reconnects an active report after reload", async () => {
+    localStorage.setItem("coastal:last-conversation:admin-1", "session-last");
+    localStorage.setItem("coastal:last-region:admin-1", "부산광역시 해운대구");
+    const eventSourceUrls: string[] = [];
+    let regionRequests = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") {
+        regionRequests += 1;
+        return regionRequests === 1
+          ? errorResponse({ detail: "로그인이 필요합니다." }, 401)
+          : response(regions);
+      }
+      if (url === "/api/auth/login") return response({
+        user: { id: "admin-1", username: "coastal-admin", role: "admin" },
+        csrf_token: "csrf-token",
+      });
+      if (url === "/api/conversations/session-last") return response({
+        id: "session-last",
+        title: "해운대구 보고서",
+        region: "부산광역시 해운대구",
+        messages: [
+          { id: "saved-user", role: "user", kind: "text", text: "해운대구 보고서를 작성해줘" },
+          {
+            id: "saved-report",
+            role: "assistant",
+            kind: "report",
+            report: {
+              job_id: "job-running",
+              status: "running",
+              stage: "analyze",
+              progress: 2,
+              result: {},
+              errors: [],
+            },
+          },
+        ],
+        analysis_context: {
+          region: "부산광역시 해운대구",
+          grades: [],
+          comparison_regions: [],
+        },
+        materials: [],
+        created_at: "2026-07-31T01:00:00+00:00",
+        updated_at: "2026-07-31T01:10:00+00:00",
+      });
+      if (url === "/api/reports/job-running") return response({
+        job_id: "job-running",
+        status: "running",
+        stage: "visualize",
+        progress: 3,
+        result: {},
+        errors: [],
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      constructor(url: string) {
+        eventSourceUrls.push(url);
+      }
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "관리자 로그인" });
+    fireEvent.change(screen.getByLabelText("아이디"), { target: { value: "coastal-admin" } });
+    fireEvent.change(screen.getByLabelText("비밀번호"), { target: { value: "admin-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "로그인" }));
+
+    expect(await screen.findByText("해운대구 보고서를 작성해줘")).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/reports/job-running",
+      expect.anything(),
+    ));
+    expect(eventSourceUrls).toEqual(["/api/reports/job-running/events"]);
+    expect(screen.getByRole("combobox", { name: "시·군·구" })).toHaveValue("해운대구");
+    expect(document.querySelector(".chat-app")).toHaveStyle("--spatial-width: 640px");
   });
 
   it("confirms and deletes a saved conversation from analysis history", async () => {
