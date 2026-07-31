@@ -67,6 +67,7 @@ import {
   resolveRegionsFromPrompt,
   resolveRevisionSection,
 } from "./conversation";
+import { GRADE_COLORS } from "./theme";
 import "./styles.css";
 
 const SpatialStudio = lazy(() => import("./SpatialStudio"));
@@ -80,10 +81,6 @@ const STAGES = [
   ["compose", "조립"],
   ["convert", "변환"],
 ] as const;
-
-const COMPARISON_GRADE_COLORS: Record<string, string> = {
-  "1": "#22a06b", "2": "#86b94c", "3": "#f3c84b", "4": "#f48a42", "5": "#df4054",
-};
 
 const STARTERS = [
   "고위험 비율이 가장 높은 읍면동 5곳을 알려줘",
@@ -143,6 +140,47 @@ function removeStorage(key: string) {
   } catch {
     // The server-side conversation remains authoritative.
   }
+}
+
+function useDialogKeyboard(onClose: () => void, active = true) {
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    if (!active) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const focusable = () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]',
+    ) || []);
+    focusable()[0]?.focus();
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = focusable();
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      previouslyFocused?.focus();
+    };
+  }, [active]);
+
+  return dialogRef;
 }
 
 function storedSpatialWidth() {
@@ -1218,7 +1256,7 @@ function App() {
           </div>}
         </header>
 
-        <section className="chat-scroll" aria-live="polite">
+        <section className="chat-scroll" aria-label="대화 내용">
           <div className="chat-column">
             {loadError && <div className="notice error"><CircleAlert size={16} /> {loadError}</div>}
             {messages.length === 0 && <Welcome region={region ? displayRegionName(region) : null} onSelect={setInput} />}
@@ -1303,8 +1341,8 @@ function App() {
           tabIndex={0}
           onMouseDown={startSpatialResize}
           onKeyDown={(event) => {
-            if (event.key === "ArrowLeft") setSpatialWidth((width) => Math.min(900, width + 16));
-            if (event.key === "ArrowRight") setSpatialWidth((width) => Math.max(520, width - 16));
+            if (event.key === "ArrowLeft") setSpatialWidth((width) => Math.max(520, width - 16));
+            if (event.key === "ArrowRight") setSpatialWidth((width) => Math.min(900, width + 16));
           }}
         />
         <Suspense fallback={<div className="spatial-loading-shell">공간분석을 여는 중입니다.</div>}>
@@ -1375,13 +1413,7 @@ function ReportSetupDialog({
   onClose: () => void;
   onGenerate: () => void;
 }) {
-  useEffect(() => {
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [onClose]);
+  const dialogRef = useDialogKeyboard(onClose);
 
   const move = (index: number, direction: -1 | 1) => {
     const target = index + direction;
@@ -1398,6 +1430,7 @@ function ReportSetupDialog({
     if (event.target === event.currentTarget) onClose();
   }}>
     <section
+      ref={dialogRef}
       className="report-setup-dialog"
       role="dialog"
       aria-modal="true"
@@ -1558,6 +1591,7 @@ function AdminUserPanel({ onClose }: { onClose: () => void }) {
   const [role, setRole] = useState<"admin" | "user">("user");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const dialogRef = useDialogKeyboard(onClose);
 
   const refreshAuditLogs = () => api.adminAuditLogs()
     .then(setAuditLogs)
@@ -1604,7 +1638,7 @@ function AdminUserPanel({ onClose }: { onClose: () => void }) {
   return <div className="admin-overlay" onMouseDown={(event) => {
     if (event.target === event.currentTarget) onClose();
   }}>
-    <section className="admin-panel" role="dialog" aria-modal="true" aria-label="사용자 관리">
+    <section ref={dialogRef} className="admin-panel" role="dialog" aria-modal="true" aria-label="사용자 관리">
       <header><div><small>ACCESS CONTROL</small><h2>사용자 관리</h2></div><button type="button" onClick={onClose}>닫기</button></header>
       <form className="admin-create" onSubmit={createUser}>
         <label><span>새 사용자 아이디</span><input value={username} onChange={(event) => setUsername(event.target.value)} minLength={3} required /></label>
@@ -1652,6 +1686,7 @@ function AnalysisHistoryPanel({
 }) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const dialogRef = useDialogKeyboard(onClose);
 
   const handleDelete = async (id: string) => {
     setDeletingId(id);
@@ -1666,7 +1701,7 @@ function AnalysisHistoryPanel({
   return <div className="history-overlay" role="presentation" onMouseDown={(event) => {
     if (event.target === event.currentTarget) onClose();
   }}>
-    <aside className="history-panel left-drawer" role="dialog" aria-label="분석 작업 이력" aria-modal="true">
+    <aside ref={dialogRef} className="history-panel left-drawer" role="dialog" aria-label="분석 작업 이력" aria-modal="true">
       <header>
         <div><span><History size={18} /></span><div><small>ANALYSIS LEDGER</small><h2>분석 작업 이력</h2></div></div>
         <button type="button" aria-label="분석 작업 이력 닫기" onClick={onClose}>닫기</button>
@@ -2209,7 +2244,16 @@ function QueryMessage({
           <p>{activeMcpChart.analysis}</p>
         </div>}
         <p className="mcp-chart-reason">{activeMcpChart.reason}</p>
-        {activeMcpChart.grounded === true
+        <div className="mcp-chart-actions">
+          <button
+            type="button"
+            aria-label="현재 MCP 차트 다운로드"
+            onClick={() => downloadInBrowser(
+              activeMcpChart.chart_url,
+              activeMcpChart.asset_name || `mcp-${activeMcpChart.chart}.png`,
+            )}
+          ><ArrowDownToLine size={14} /> PNG 다운로드</button>
+          {activeMcpChart.grounded === true
           && activeMcpChart.asset_name
           && activeMcpChart.analysis
           && activeMcpChart.evidence
@@ -2228,6 +2272,7 @@ function QueryMessage({
               : <BookmarkPlus size={14} />}
             {activeMcpSelected ? "보고서 자료에 담김" : "현재 그래프를 보고서에 추가"}
           </button>}
+        </div>
       </>}
       <footer>
         {mcpAnalysis.dataset?.source === "duckdb_grid_raw" && <span className="mcp-dataset-scope">
@@ -2347,7 +2392,7 @@ function ComparisonMessage({
           {distribution.map((grade) => <i
             key={grade.grade}
             title={`${grade.grade}등급 ${grade.pct}%`}
-            style={{ width: `${grade.pct}%`, background: COMPARISON_GRADE_COLORS[grade.grade] }}
+            style={{ width: `${grade.pct}%`, background: GRADE_COLORS[grade.grade] }}
           />)}
         </div>
         <button
@@ -2746,15 +2791,7 @@ function InlineFigures({ figures, jobId }: { figures: Record<string, string>; jo
   const charts = entries.filter(([key]) => key !== "risk_map");
   const assetUrl = (path: string) => `/api/reports/${jobId}/assets/${path.replaceAll("\\", "/").split("/").pop()}`;
   const [expanded, setExpanded] = useState<{ label: string; url: string } | null>(null);
-
-  useEffect(() => {
-    if (!expanded) return;
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") setExpanded(null);
-    };
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [expanded]);
+  const dialogRef = useDialogKeyboard(() => setExpanded(null), Boolean(expanded));
 
   return <>
     <div className="inline-visuals">
@@ -2785,7 +2822,7 @@ function InlineFigures({ figures, jobId }: { figures: Record<string, string>; jo
         if (event.target === event.currentTarget) setExpanded(null);
       }}
     >
-      <section className="figure-dialog" role="dialog" aria-modal="true" aria-label={expanded.label}>
+      <section ref={dialogRef} className="figure-dialog" role="dialog" aria-modal="true" aria-label={expanded.label}>
         <header>
           <div><small>REPORT VISUAL</small><strong>{expanded.label}</strong></div>
           <button type="button" autoFocus aria-label="확대 그래프 닫기" onClick={() => setExpanded(null)}>

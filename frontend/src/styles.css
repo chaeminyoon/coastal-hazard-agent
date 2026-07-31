@@ -126,13 +126,6 @@ button { color: inherit; }
 .welcome h2 { margin: 13px 0 10px; color: var(--navy); font: 700 clamp(28px,4vw,39px)/1.2 "Gowun Batang", serif; letter-spacing: -.035em; }
 .welcome > p { max-width: 560px; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.75; }
 .welcome > p strong { color: #31577d; }
-.starter-grid { width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 32px; }
-.starter-grid button { display: flex; align-items: flex-start; gap: 11px; padding: 17px; text-align: left; color: #52708f; background: rgba(255,255,255,.85); border: 1px solid var(--line); border-radius: 13px; box-shadow: 0 8px 25px rgba(29,76,138,.04); transition: .22s ease; }
-.starter-grid button:hover { color: var(--blue); border-color: #a8ceff; box-shadow: 0 12px 30px rgba(29,96,184,.1); transform: translateY(-2px); }
-.starter-grid span { min-width: 0; }
-.starter-grid strong, .starter-grid small { display: block; }
-.starter-grid strong { color: var(--navy); font-size: 12px; }
-.starter-grid small { margin-top: 6px; color: var(--muted); font-size: 10px; line-height: 1.5; }
 
 .chat-turn { display: grid; grid-template-columns: minmax(0, 1fr); margin-bottom: 32px; animation: enter .35s ease both; }
 .avatar { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; }
@@ -809,6 +802,9 @@ body {
 }
 
 .starter-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
   gap: 12px;
   margin-top: 50px;
 }
@@ -821,11 +817,14 @@ body {
   align-items: start;
   gap: 8px;
   padding: 18px 15px;
+  color: #52708f;
   background: rgba(255, 255, 255, .84);
-  border-color: #d7e4f0;
+  border: 1px solid #d7e4f0;
   border-radius: 14px;
   box-shadow: 0 12px 36px rgba(24, 68, 111, .055);
   overflow: hidden;
+  text-align: left;
+  transition: .22s ease;
 }
 
 .starter-grid button::after {
@@ -842,6 +841,16 @@ body {
 .starter-grid button:hover::after {
   transform: scaleX(1);
 }
+
+.starter-grid button:hover {
+  color: var(--blue);
+  border-color: #a8ceff;
+  box-shadow: 0 12px 30px rgba(29, 96, 184, .1);
+  transform: translateY(-2px);
+}
+
+.starter-grid span { min-width: 0; }
+.starter-grid strong, .starter-grid small { display: block; }
 
 .starter-grid button > svg:last-child {
   color: #8aa1b8;
@@ -965,7 +974,7 @@ body {
 
 .selection-tools {
   display: grid;
-  grid-template-columns: 1fr 1.35fr auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -1153,6 +1162,97 @@ body {
 .selection-comparison-card dt, .selection-comparison-card dd { margin: 0; font-size: 11px; line-height: 1.5; }
 .selection-comparison-card dd { margin-top: 3px; color: #075fcb; font-weight: 700; }
 .selection-comparison-card > button { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 7px 10px; color: #fff; background: #0868cf; border: 1px solid #0868cf; border-radius: 7px; font-weight: 700; }
+.mcp-chart-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 2px 0 12px; }
+.mcp-chart-actions > button { display: inline-flex; align-items: center; gap: 7px; min-height: 42px; padding: 8px 13px; color: #225f97; background: #fff; border: 1px solid #bcd4ea; border-radius: 9px; font-size: 14px; font-weight: 700; line-height: 1.5; }
+.mcp-chart-actions > button:hover { background: #edf6ff; border-color: #7eadd8; }
+.mcp-chart-actions .mcp-report-toggle { margin: 0; }
+
+@media (max-width: 680px) {
+  .spatial-body,
+  .spatial-body.layer-collapsed {
+    display: block;
+  }
+
+  .layer-panel {
+    position: absolute;
+    z-index: 1100;
+    inset: 0 auto 0 0;
+    width: min(320px, 86vw);
+    padding: 14px 12px;
+    overflow-y: auto;
+    border-right: 1px solid #cbd9e6;
+    box-shadow: 14px 0 36px rgba(15, 48, 82, .2);
+  }
+
+  .layer-resizer {
+    display: none;
+  }
+
+  .map-workspace {
+    width: 100%;
+    height: 100%;
+  }
+
+  .attribute-table {
+    max-width: 100vw;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+  }
+
+  .selection-result-card,
+  .selection-comparison-card {
+    top: 8px;
+    right: 8px;
+    left: 8px;
+    width: auto;
+    max-height: calc(100% - 16px);
+    overflow-y: auto;
+  }
+
+  .selection-comparison-card {
+    z-index: 770;
+  }
+
+  .selection-tools button,
+  .map-export-dialog button,
+  .spatial-export-actions button {
+    min-height: 44px;
+  }
+
+  .report-setup-overlay {
+    padding: 10px;
+  }
+
+  .report-setup-dialog {
+    width: 100%;
+    max-height: 96vh;
+  }
+
+  .report-setup-dialog > header,
+  .report-setup-content,
+  .report-setup-dialog > footer {
+    padding-inline: 16px;
+  }
+
+  .report-material-basket article {
+    grid-template-columns: 25px minmax(0, 1fr);
+  }
+
+  .report-material-actions {
+    grid-column: 2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
 
 .spatial-selection-message {
   padding: 20px;

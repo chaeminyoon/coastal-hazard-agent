@@ -35,14 +35,7 @@ import {
   SpatialSelectionComparison,
 } from "./api";
 import { downloadInBrowser } from "./download";
-
-const GRADE_COLORS: Record<string, string> = {
-  "1": "#22a06b",
-  "2": "#86b94c",
-  "3": "#f3c84b",
-  "4": "#f48a42",
-  "5": "#df4054",
-};
+import { GRADE_COLORS } from "./theme";
 
 const PROPERTY_LABELS: Record<string, string> = {
   FTR_IDN: "격자 ID",
@@ -607,6 +600,11 @@ function SpatialStudio({
             disabled={selectionPoints.length < 3 || selectionLoading}
             onClick={() => analyzeArea()}
           >{selectionLoading ? "분석 중" : "통계·중첩 분석"}</button>
+          <button
+            aria-label="마지막 꼭짓점 되돌리기"
+            disabled={!selectionPoints.length || selectionLoading}
+            onClick={() => setSelectionPoints((current) => current.slice(0, -1))}
+          >되돌리기</button>
           <button
             aria-label="선택 영역 초기화"
             disabled={!selectionPoints.length && !selection}

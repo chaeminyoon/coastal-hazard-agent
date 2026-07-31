@@ -545,6 +545,23 @@ describe("coastal chat workspace", () => {
     expect(screen.getByText("아직 저장된 대화 세션이 없습니다.")).toBeInTheDocument();
   });
 
+  it("closes the analysis history dialog with Escape", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/conversations") return response([]);
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.click(screen.getByRole("button", { name: "분석 작업 이력 열기" }));
+    expect(await screen.findByRole("dialog", { name: "분석 작업 이력" })).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "분석 작업 이력" })).not.toBeInTheDocument();
+  });
+
   it("centers the interface on one conversational composer", async () => {
     vi.stubGlobal("fetch", vi.fn(() => response(regions)));
 
@@ -1573,6 +1590,7 @@ describe("coastal chat workspace", () => {
   });
 
   it("runs MCP advanced analysis and renders its chart inline", async () => {
+    const downloadClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     let mcpPayload: Record<string, unknown> | null = null;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       if (url === "/api/regions") return response(regions);
@@ -1660,12 +1678,18 @@ describe("coastal chat workspace", () => {
       "/api/mcp/analyses/analysis-1/assets/line.png",
     );
     expect(screen.getByText("지역별 변화 흐름을 비교하는 선 차트입니다.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "현재 MCP 차트 다운로드" }));
+    expect(downloadClick).toHaveBeenCalledOnce();
+    const localDownload = downloadClick.mock.instances[0] as HTMLAnchorElement;
+    expect(localDownload.getAttribute("href")).toBe("/api/mcp/analyses/analysis-1/assets/line.png");
+    expect(localDownload.download).toBe("line.png");
     expect(mcpPayload).toEqual({
       question: "지역별 위험도를 비교해줘",
       region: "부산광역시 수영구",
       columns: ["지역", "위험도"],
       rows: [["수영구", 72.5], ["해운대구", 64.1]],
     });
+    downloadClick.mockRestore();
   });
 
   it("adds the active grounded MCP chart and evidence to a report", async () => {
@@ -2413,8 +2437,10 @@ describe("coastal chat workspace", () => {
 
     fireEvent.keyDown(separator, { key: "ArrowLeft" });
 
-    expect(workspace.style.getPropertyValue("--spatial-width")).toBe("656px");
-    expect(separator).toHaveAttribute("aria-valuenow", "656");
+    expect(workspace.style.getPropertyValue("--spatial-width")).toBe("624px");
+    expect(separator).toHaveAttribute("aria-valuenow", "624");
+    fireEvent.keyDown(separator, { key: "ArrowRight" });
+    expect(workspace.style.getPropertyValue("--spatial-width")).toBe("640px");
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(
       "region=%EB%B6%80%EC%82%B0%EA%B4%91%EC%97%AD%EC%8B%9C+%EC%88%98%EC%98%81%EA%B5%AC",
     ), expect.anything());
@@ -2438,6 +2464,7 @@ describe("coastal chat workspace", () => {
     await screen.findAllByText("부산광역시 수영구");
     fireEvent.click(screen.getByRole("button", { name: "공간분석 열기" }));
     await screen.findByRole("heading", { name: "공간분석" });
+    expect(screen.getByRole("button", { name: "마지막 꼭짓점 되돌리기" })).toBeDisabled();
 
     const body = document.querySelector(".spatial-body") as HTMLElement;
     const separator = screen.getByRole("separator", { name: "레이어 창 너비 조절" });
