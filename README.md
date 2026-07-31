@@ -215,7 +215,7 @@ flowchart LR
 
 ### 3. 선택 영역 질의 범위 강제
 
-사용자가 지도에 그린 영역을 대화의 기준으로 삼을 때, LLM에게 “이 범위만 조회하라”고 프롬프트로 부탁하는 방식은 신뢰할 수 없다. 실행 직전에 서버가 SQL을 다시 쓴다. `FROM`·`JOIN` 뒤의 `grid` 참조만 선택 격자 CTE 이름으로 치환하고, 이미 스코프가 적용된 SQL은 건드리지 않는다. 원본이 `WITH`로 시작하면 CTE를 앞에 병합해 구조를 보존하며, 선택 격자 ID가 비어 있으면 조건을 `FALSE`로 두어 전체 조회로 새지 않게 막는다.
+사용자가 지도에 그린 영역을 대화의 기준으로 삼으면 서버가 GPKG와 다시 교차해 격자 ID를 계산하고, DuckDB에 선택 격자 전용 임시 관계인 `selected_grid`를 등록한다. LLM에는 내부 선택 영역 ID를 데이터 값으로 노출하지 않는다. 선택 영역 통계는 `selected_grid`, 지역 전체 비교값은 행정구역 조건을 적용한 `grid`를 사용해야 하며, 실행 후 서버가 두 범위가 실제 SQL에 포함됐는지 다시 검사한다. 선택 격자가 비어 있거나 범위 검증에 실패하면 답변을 반환하지 않아 전체 조회로 새는 것을 막는다.
 
 ### 4. 보고서의 감사 가능성
 
@@ -233,8 +233,8 @@ DuckDB 조회 결과는 채팅 카드와 MCP 차트로, GPKG 결과는 인라인
 
 현재 버전에서 다음 검증을 통과했다.
 
-- Backend Pytest: **102 passed, 1 skipped**
-- Frontend Vitest: **54 passed**
+- Backend Pytest: **135 passed, 1 skipped**
+- Frontend Vitest: **68 passed**
 - TypeScript `tsc --noEmit`: 통과
 - Docker/Linux Vite production build: 통과
 - Docker Nginx 부하 스모크: **100/100 성공, p95 200.4ms**, API 2대에 50건씩 분산
@@ -330,6 +330,20 @@ $env:PYTHONPATH = 'backend'
 ### 백업과 복구
 
 백업은 PostgreSQL custom dump, 보고서 산출물 압축본과 매니페스트를 한 폴더에 생성한다.
+
+Linux 운영 서버:
+
+```bash
+./scripts/backup_service.sh --env-file .env.service --destination ./backups
+
+# 복구는 현재 DB와 산출물을 교체하므로 명시적 확인 옵션이 필요하다.
+./scripts/restore_service.sh \
+  --env-file .env.service \
+  --backup-path ./backups/20260720-120000 \
+  --confirm-restore
+```
+
+Windows 개발 환경:
 
 ```powershell
 .\scripts\backup_service.ps1 -EnvFile '.env.service' -Destination '.\backups'

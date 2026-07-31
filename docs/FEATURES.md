@@ -113,30 +113,29 @@
 
 ## 8. 선택 영역 질의 범위 강제
 
-선택 영역을 대화로 공유하면 이후 질의는 그 격자 집합 안에서만 답한다. LLM에게 프롬프트로 부탁하지 않고, 실행 직전에 서버가 SQL을 다시 쓴다.
+선택 영역을 대화로 공유하면 서버가 GPKG와 다시 교차해 격자 ID를 계산하고 DuckDB에 `selected_grid` 임시 관계를 등록한다. 선택 영역 ID는 UI 추적에만 사용하며 LLM 프롬프트나 SQL 데이터 값으로 노출하지 않는다.
 
 ```sql
--- LLM 생성 SQL
-SELECT "ADM_NM", COUNT(*) FROM grid WHERE "SGG_NM" = '수영구' GROUP BY "ADM_NM"
-
--- 서버 재작성 결과
-WITH selection_scope_6acd17209339 AS (
-  SELECT * FROM grid WHERE CAST("FTR_IDN" AS VARCHAR) IN ('SYG100001', …)
+WITH selection_stats AS (
+  SELECT AVG("고령인구_원자료") AS selected_average
+  FROM selected_grid
+),
+region_stats AS (
+  SELECT AVG("고령인구_원자료") AS region_average
+  FROM grid
+  WHERE "SD_NM" = '부산광역시' AND "SGG_NM" = '수영구'
 )
-SELECT "ADM_NM", COUNT(*) FROM selection_scope_6acd17209339 GROUP BY "ADM_NM"
+SELECT * FROM selection_stats CROSS JOIN region_stats
 ```
 
 **구현 포인트**
 
-- `FROM`·`JOIN` 뒤의 `grid` 참조만 정규식으로 치환한다. 이미 스코프 테이블을 쓰는 SQL은 건드리지 않는다.
-- 원본이 `WITH`로 시작하면 스코프 CTE를 앞에 병합해 기존 CTE 구조를 보존한다.
-- 선택 격자 ID가 비어 있으면 조건을 `FALSE`로 두어 전체 조회로 새지 않게 막는다.
-- 프런트엔드가 `ftr_ids`를 함께 보내면 그대로 쓰고, 없으면 서버가 `analyze_selection`으로 다시 계산한다.
-- 응답에 `scope`(`selection_id`, `selected_count`)를 실어 화면에서 제한 사실을 확인할 수 있게 한다.
-
-**알려진 제약**
-
-프롬프트가 선택 영역 ID를 문자열로 노출하기 때문에, LLM이 이를 데이터 값으로 오해해 `WHERE "FTR_IDN_C" = '<선택영역ID>'` 같은 조건을 SQL에 덧붙이는 경우가 있다. 스코프 CTE 자체는 정상 적용되지만 이 조건이 모든 행을 걸러내 결과가 0건이 된다. 프롬프트에서 ID 노출을 제거하고 격자 식별자 조건을 추가하지 않도록 명시하는 수정이 필요하다.
+- 프런트엔드가 보낸 격자 ID를 신뢰하지 않고 서버가 저장된 geometry로 교차 격자를 다시 계산한다.
+- `_SelectionScopedEngine`이 `selected_grid`의 행 수와 용도를 스키마에 추가해 LLM이 선택 범위를 명시적으로 조회하게 한다.
+- 선택 영역 질문은 `selected_grid` 사용을 강제한다. 지역 전체와 비교하는 질문은 행정구역 조건이 적용된 `grid`도 함께 사용해야 한다.
+- 선택 영역 ID가 SQL 문자열 값으로 들어가거나 이전 `selection_scope_*` 테이블명이 사용되면 실행 전에 거부한다.
+- 실행 후 결정적 범위 검사에 실패하면 결과를 근거 있는 답변으로 표시하지 않는다.
+- 응답의 `scope`(`selection_id`, `selected_count`)는 화면의 분석 범위 표시와 감사 추적에만 사용한다.
 
 ## 9. 분석 시나리오 저장과 재실행
 
@@ -241,6 +240,6 @@ ingest → analyze → visualize → narrate → verify → compose → convert
 | Build | TypeScript 정적 검사와 Vite 프로덕션 빌드 |
 | Browser | 실제 Chrome에서 위성 타일, SHP 라벨, 선택 격자 분석, 지도 내보내기와 콘솔 오류 확인 |
 
-현재 자동 테스트는 Backend 102 passed·1 skipped, Frontend 54 passed다.
+현재 자동 테스트는 Backend 135 passed·1 skipped, Frontend 68 passed다.
 
-8절의 선택 영역 질의 범위 강제 로직은 아직 전용 회귀 테스트가 없다. 정규식 치환, `WITH` 절 병합, 빈 선택 방어 세 경로에 대한 테스트 추가가 필요하다.
+선택 영역 질의에는 전용 회귀 테스트가 있다. 선택 영역 ID의 SQL 값 사용 거부, `selected_grid` 사용 강제, 선택 영역과 지역 전체의 동시 비교, 행정구역 조건 없는 전체 `grid` 기준값 거부를 검증한다.
