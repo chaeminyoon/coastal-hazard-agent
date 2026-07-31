@@ -272,6 +272,11 @@ function App() {
   const streamEnd = useRef<HTMLDivElement | null>(null);
   const eventSources = useRef<EventSource[]>([]);
   const reportPollers = useRef<globalThis.Map<string, number>>(new globalThis.Map());
+  const conversationSaveActive = useRef(false);
+  const pendingConversationSave = useRef<{
+    id: string;
+    payload: Parameters<typeof api.saveConversation>[1];
+  } | null>(null);
 
   const loadRegions = async () => {
     try {
@@ -316,6 +321,34 @@ function App() {
   const selected = regions.find((item) => item.name === sido);
   const region = [sido, district].filter(Boolean).join(" ") || null;
 
+  const queueConversationSave = (
+    id: string,
+    payload: Parameters<typeof api.saveConversation>[1],
+  ) => {
+    pendingConversationSave.current = { id, payload };
+    if (conversationSaveActive.current) return;
+    conversationSaveActive.current = true;
+
+    void (async () => {
+      try {
+        while (pendingConversationSave.current) {
+          const pending = pendingConversationSave.current;
+          pendingConversationSave.current = null;
+          try {
+            await api.saveConversation(pending.id, pending.payload);
+            setLoadError((current) => (
+              current.startsWith("대화 자동 저장 실패:") ? "" : current
+            ));
+          } catch (error) {
+            setLoadError(`대화 자동 저장 실패: ${error instanceof Error ? error.message : "알 수 없는 오류"}`);
+          }
+        }
+      } finally {
+        conversationSaveActive.current = false;
+      }
+    })();
+  };
+
   useEffect(() => {
     setAnalysisContext((current) => ({
       ...current,
@@ -329,13 +362,13 @@ function App() {
     const firstQuestion = savedMessages.find((message) => message.role === "user" && message.text)?.text;
     if (!firstQuestion) return;
     const timer = window.setTimeout(() => {
-      api.saveConversation(conversationId, {
+      queueConversationSave(conversationId, {
         title: conversationTitle(displayRegionText(firstQuestion, region ? [region] : [])),
         region,
         messages: savedMessages,
         analysis_context: analysisContext,
         materials,
-      }).catch(() => undefined);
+      });
     }, 300);
     return () => window.clearTimeout(timer);
   }, [analysisContext, conversationId, materials, messages, region]);

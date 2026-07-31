@@ -802,6 +802,64 @@ describe("coastal chat workspace", () => {
     expect((savedPayload as unknown as { messages: unknown[] }).messages).toHaveLength(2);
   });
 
+  it("serializes overlapping conversation autosaves", async () => {
+    let queryCount = 0;
+    let saveCalls = 0;
+    let activeSaves = 0;
+    let maxActiveSaves = 0;
+    let resolveFirstSave = () => {};
+    let resolveSecondSave = () => {};
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") {
+        queryCount += 1;
+        return response({
+          question: `질문 ${queryCount}`,
+          region: "부산광역시 수영구",
+          answer: `답변 ${queryCount}`,
+          queries: ["SELECT 1"],
+          results: [],
+          grounded: true,
+        });
+      }
+      if (url.startsWith("/api/conversations/") && init?.method === "PUT") {
+        saveCalls += 1;
+        activeSaves += 1;
+        maxActiveSaves = Math.max(maxActiveSaves, activeSaves);
+        return new Promise((resolve) => {
+          const finish = () => {
+            activeSaves -= 1;
+            resolve({ ok: true, json: async () => ({ id: url.split("/").at(-1) }) });
+          };
+          if (saveCalls === 1) resolveFirstSave = finish;
+          else resolveSecondSave = finish;
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const composer = screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(composer, { target: { value: "첫 번째 질문" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await screen.findByText("답변 1");
+    await waitFor(() => expect(saveCalls).toBe(1), { timeout: 2000 });
+
+    fireEvent.change(composer, { target: { value: "두 번째 질문" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await screen.findByText("답변 2");
+    await new Promise((resolve) => window.setTimeout(resolve, 500));
+
+    expect(saveCalls).toBe(1);
+    expect(maxActiveSaves).toBe(1);
+    resolveFirstSave();
+    await waitFor(() => expect(saveCalls).toBe(2));
+    expect(maxActiveSaves).toBe(1);
+    resolveSecondSave();
+  });
+
   it("selects a region mentioned in a natural report request", async () => {
     const fetchMock = vi.fn()
       .mockImplementationOnce(() => response(regions))

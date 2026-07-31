@@ -126,6 +126,11 @@ class ConversationRepository:
         now = _now()
         summary = _conversation_summary(messages)
         with self.engine.begin() as connection:
+            connection.execute(
+                select(users.c.id)
+                .where(users.c.id == user_id)
+                .with_for_update()
+            ).scalar_one()
             previous = connection.execute(
                 select(conversations.c.user_id, conversations.c.created_at).where(
                     conversations.c.id == conversation_id

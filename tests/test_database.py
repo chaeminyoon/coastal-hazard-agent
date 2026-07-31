@@ -1,6 +1,8 @@
 import importlib
 import importlib.util
 
+from sqlalchemy import event
+
 
 def _database_module():
     spec = importlib.util.find_spec("coastal_web.database")
@@ -111,6 +113,35 @@ def test_message_ids_can_repeat_in_different_conversations():
 
     assert conversations.get(user["id"], "session-1")["messages"][0]["text"] == "session-1"
     assert conversations.get(user["id"], "session-2")["messages"][0]["text"] == "session-2"
+
+
+def test_conversation_repository_locks_user_before_replacing_messages():
+    repositories = _repository_module()
+    engine = _engine()
+    user = repositories.UserRepository(engine).create("serial-user", "hash")
+    conversations = repositories.ConversationRepository(engine)
+    statements = []
+
+    def capture_statement(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture_statement)
+    try:
+        conversations.save(
+            user["id"],
+            "session-serial",
+            title="대화 저장",
+            region=None,
+            messages=[{"id": "m1", "role": "user", "kind": "text", "text": "질문"}],
+            analysis_context={},
+            materials=[],
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_statement)
+
+    assert "FROM users" in statements[0]
+    assert "FROM conversations" in statements[1]
 
 
 def test_report_job_repository_persists_worker_progress():
