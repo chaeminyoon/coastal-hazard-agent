@@ -500,6 +500,94 @@ def test_protected_api_requires_login_and_csrf_for_changes():
     assert client.get("/api/regions").status_code == 401
 
 
+def test_authenticated_user_can_change_password_and_manage_sessions():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    auth.create_user("coastal-user", "current-password")
+    client = _client(auth_service=auth)
+    login = client.post(
+        "/api/auth/login",
+        json={"username": "coastal-user", "password": "current-password"},
+    )
+    csrf = login.json()["csrf_token"]
+
+    sessions = client.get("/api/auth/sessions")
+    assert sessions.status_code == 200
+    assert sessions.json()[0]["current"] is True
+    changed = client.post(
+        "/api/auth/change-password",
+        json={
+            "current_password": "current-password",
+            "new_password": "updated-password",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert changed.status_code == 200
+    assert client.get("/api/auth/me").status_code == 200
+    assert _client(auth_service=auth).post(
+        "/api/auth/login",
+        json={"username": "coastal-user", "password": "updated-password"},
+    ).status_code == 200
+
+
+def test_admin_can_reset_user_password_and_review_report_jobs():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+    from coastal_web.repositories import ReportJobRepository
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    admin = auth.create_user("admin-user", "admin-password", role="admin")
+    user = auth.create_user("regular-user", "regular-password")
+    jobs = ReportJobRepository(engine)
+    jobs.create(
+        user["id"],
+        "job-admin-list",
+        region="부산광역시 수영구",
+        options={"make_hwpx": True},
+        materials=[],
+    )
+
+    class Dispatcher:
+        def __init__(self):
+            self.jobs = jobs
+
+    client = _client(auth_service=auth, report_dispatcher=Dispatcher())
+    login = client.post(
+        "/api/auth/login",
+        json={"username": "admin-user", "password": "admin-password"},
+    )
+    csrf = login.json()["csrf_token"]
+    reset = client.post(
+        f"/api/admin/users/{user['id']}/reset-password",
+        json={"new_password": "reset-password"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    report_jobs = client.get("/api/admin/report-jobs")
+
+    assert reset.status_code == 200
+    assert report_jobs.status_code == 200
+    assert report_jobs.json()[0] == {
+        "job_id": "job-admin-list",
+        "username": "regular-user",
+        "region": "부산광역시 수영구",
+        "status": "queued",
+        "stage": None,
+        "progress": 0,
+        "created_at": report_jobs.json()[0]["created_at"],
+        "updated_at": report_jobs.json()[0]["updated_at"],
+    }
+    assert _client(auth_service=auth).post(
+        "/api/auth/login",
+        json={"username": "regular-user", "password": "reset-password"},
+    ).status_code == 200
+
+
 def test_database_settings_enable_authentication_automatically(tmp_path):
     from coastal_web.config import Settings
     from coastal_web.database import create_database_engine, metadata

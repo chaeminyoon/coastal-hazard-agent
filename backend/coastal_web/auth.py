@@ -6,7 +6,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from pwdlib import PasswordHash
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, or_, select, update
 from sqlalchemy.engine import Engine
 
 from .database import user_sessions, users
@@ -51,6 +51,7 @@ class AuthService:
         *,
         ip_address: str | None = None,
     ) -> dict | None:
+        self.purge_sessions()
         with self.engine.connect() as connection:
             user = connection.execute(
                 select(users).where(users.c.username == username)
@@ -120,6 +121,114 @@ class AuthService:
                 .values(revoked_at=_now())
             )
         return result.rowcount > 0
+
+    def change_password(
+        self,
+        user_id: str,
+        current_password: str,
+        new_password: str,
+        *,
+        current_token: str,
+    ) -> bool:
+        with self.engine.connect() as connection:
+            user = connection.execute(
+                select(users.c.password_hash).where(users.c.id == user_id)
+            ).mappings().first()
+        if user is None or not self.passwords.verify(
+            current_password,
+            user["password_hash"],
+        ):
+            return False
+        current_hash = _token_hash(current_token)
+        now = _now()
+        with self.engine.begin() as connection:
+            connection.execute(
+                update(users)
+                .where(users.c.id == user_id)
+                .values(
+                    password_hash=self.passwords.hash(new_password),
+                    updated_at=now,
+                )
+            )
+            connection.execute(
+                update(user_sessions)
+                .where(
+                    user_sessions.c.user_id == user_id,
+                    user_sessions.c.token_hash != current_hash,
+                    user_sessions.c.revoked_at.is_(None),
+                )
+                .values(revoked_at=now)
+            )
+        return True
+
+    def reset_password(self, user_id: str, new_password: str) -> bool:
+        now = _now()
+        with self.engine.begin() as connection:
+            updated = connection.execute(
+                update(users)
+                .where(users.c.id == user_id)
+                .values(
+                    password_hash=self.passwords.hash(new_password),
+                    updated_at=now,
+                )
+            )
+            if updated.rowcount == 0:
+                return False
+            connection.execute(
+                update(user_sessions)
+                .where(
+                    user_sessions.c.user_id == user_id,
+                    user_sessions.c.revoked_at.is_(None),
+                )
+                .values(revoked_at=now)
+            )
+        return True
+
+    def list_sessions(self, user_id: str, *, current_token: str) -> list[dict]:
+        current_hash = _token_hash(current_token)
+        now = _now()
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(user_sessions)
+                .where(
+                    user_sessions.c.user_id == user_id,
+                    user_sessions.c.revoked_at.is_(None),
+                    user_sessions.c.expires_at > now,
+                )
+                .order_by(user_sessions.c.created_at.desc())
+            ).mappings().all()
+        return [{
+            "id": row["token_hash"],
+            "current": row["token_hash"] == current_hash,
+            "created_at": _aware(row["created_at"]).isoformat(),
+            "expires_at": _aware(row["expires_at"]).isoformat(),
+            "created_ip": row["created_ip"],
+        } for row in rows]
+
+    def revoke_session(self, user_id: str, session_id: str) -> bool:
+        with self.engine.begin() as connection:
+            updated = connection.execute(
+                update(user_sessions)
+                .where(
+                    user_sessions.c.user_id == user_id,
+                    user_sessions.c.token_hash == session_id,
+                    user_sessions.c.revoked_at.is_(None),
+                )
+                .values(revoked_at=_now())
+            )
+        return updated.rowcount > 0
+
+    def purge_sessions(self, *, revoked_retention_days: int = 30) -> int:
+        now = _now()
+        revoked_cutoff = now - timedelta(days=revoked_retention_days)
+        with self.engine.begin() as connection:
+            deleted = connection.execute(
+                delete(user_sessions).where(or_(
+                    user_sessions.c.expires_at <= now,
+                    user_sessions.c.revoked_at <= revoked_cutoff,
+                ))
+            )
+        return deleted.rowcount
 
     def list_users(self) -> list[dict]:
         with self.engine.connect() as connection:

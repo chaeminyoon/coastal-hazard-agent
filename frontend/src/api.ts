@@ -3,6 +3,23 @@ import type { FeatureCollection, Polygon } from "geojson";
 export type Region = { name: string; districts: string[] };
 export type AuthUser = { id: string; username: string; role: "admin" | "user" };
 export type AdminUser = AuthUser & { is_active: boolean; created_at: string };
+export type UserSession = {
+  id: string;
+  current: boolean;
+  created_ip: string | null;
+  created_at: string;
+  expires_at: string;
+};
+export type AdminReportJob = {
+  job_id: string;
+  username: string;
+  region: string | null;
+  status: string;
+  stage: string | null;
+  progress: number;
+  created_at: string;
+  updated_at: string;
+};
 export type AuditLog = {
   id: string;
   user_id: string | null;
@@ -491,14 +508,30 @@ export const api = {
     authenticatedUser = null;
     return result;
   },
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ changed: boolean }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+  sessions: () => request<UserSession[]>("/api/auth/sessions"),
+  revokeSession: (id: string) => request<{ revoked: boolean }>(
+    `/api/auth/sessions/${id}`,
+    { method: "DELETE" },
+  ),
   adminUsers: () => request<AdminUser[]>("/api/admin/users"),
   adminAuditLogs: () => request<AuditLog[]>("/api/admin/audit-logs"),
+  adminReportJobs: () => request<AdminReportJob[]>("/api/admin/report-jobs"),
   createUser: (payload: { username: string; password: string; role: "admin" | "user" }) =>
     request<AuthUser>("/api/admin/users", { method: "POST", body: JSON.stringify(payload) }),
   setUserActive: (id: string, is_active: boolean) => request<AdminUser>(`/api/admin/users/${id}`, {
     method: "PATCH",
     body: JSON.stringify({ is_active }),
   }),
+  resetUserPassword: (id: string, new_password: string) =>
+    request<{ reset: boolean }>(`/api/admin/users/${id}/reset-password`, {
+      method: "POST",
+      body: JSON.stringify({ new_password }),
+    }),
   regions: () => request<Region[]>("/api/regions"),
   history: () => request<AnalysisHistoryEntry[]>("/api/history"),
   conversations: () => request<ConversationSummary[]>("/api/conversations"),

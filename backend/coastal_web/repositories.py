@@ -411,6 +411,35 @@ class ReportJobRepository:
             ).mappings().first()
         return self._serialize(row) if row else None
 
+    def list_all(self, limit: int = 100) -> list[dict]:
+        bounded_limit = max(1, min(int(limit), 500))
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(
+                    report_jobs.c.id,
+                    users.c.username,
+                    report_jobs.c.region,
+                    report_jobs.c.status,
+                    report_jobs.c.stage,
+                    report_jobs.c.progress,
+                    report_jobs.c.created_at,
+                    report_jobs.c.updated_at,
+                )
+                .select_from(report_jobs.join(users, report_jobs.c.user_id == users.c.id))
+                .order_by(report_jobs.c.created_at.desc())
+                .limit(bounded_limit)
+            ).mappings().all()
+        return [{
+            "job_id": row["id"],
+            "username": row["username"],
+            "region": row["region"],
+            "status": row["status"],
+            "stage": row["stage"],
+            "progress": row["progress"],
+            "created_at": _iso(row["created_at"]),
+            "updated_at": _iso(row["updated_at"]),
+        } for row in rows]
+
     def materials(self, job_id: str) -> list[dict]:
         with self.engine.connect() as connection:
             return list(

@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -207,6 +208,15 @@ class CreateUserRequest(BaseModel):
 
 class UserStatusRequest(BaseModel):
     is_active: bool
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=8, max_length=500)
+    new_password: str = Field(min_length=8, max_length=500)
+
+
+class ResetPasswordRequest(BaseModel):
+    new_password: str = Field(min_length=8, max_length=500)
 
 
 def _preview_markdown(markdown: str, job_id: str) -> str:
@@ -516,6 +526,46 @@ def create_app(
         response.delete_cookie("coastal_session", path="/")
         return {"logged_out": True}
 
+    @app.post("/api/auth/change-password")
+    def change_password(request_body: ChangePasswordRequest, request: Request):
+        changed = app.state.auth_service.change_password(
+            request.state.user["id"],
+            request_body.current_password,
+            request_body.new_password,
+            current_token=request.cookies.get("coastal_session", ""),
+        )
+        if not changed:
+            raise HTTPException(status_code=400, detail="현재 비밀번호가 올바르지 않습니다.")
+        write_audit(
+            request,
+            "auth.password.change",
+            user_id=request.state.user["id"],
+            resource_type="user",
+            resource_id=request.state.user["id"],
+        )
+        return {"changed": True}
+
+    @app.get("/api/auth/sessions")
+    def list_sessions(request: Request):
+        return app.state.auth_service.list_sessions(
+            request.state.user["id"],
+            current_token=request.cookies.get("coastal_session", ""),
+        )
+
+    @app.delete("/api/auth/sessions/{session_id}")
+    def revoke_session(session_id: str, request: Request, response: Response):
+        revoked = app.state.auth_service.revoke_session(
+            request.state.user["id"],
+            session_id,
+        )
+        if not revoked:
+            raise HTTPException(status_code=404, detail="세션을 찾을 수 없습니다.")
+        if session_id == hashlib.sha256(
+            request.cookies.get("coastal_session", "").encode()
+        ).hexdigest():
+            response.delete_cookie("coastal_session", path="/")
+        return {"revoked": True}
+
     def require_admin(request: Request) -> None:
         if request.state.user["role"] != "admin":
             raise HTTPException(status_code=403, detail="관리자 권한이 필요합니다.")
@@ -578,6 +628,38 @@ def create_app(
             details={"is_active": request_body.is_active},
         )
         return user
+
+    @app.post("/api/admin/users/{user_id}/reset-password")
+    def reset_user_password(
+        user_id: str,
+        request_body: ResetPasswordRequest,
+        request: Request,
+    ):
+        require_admin(request)
+        if not app.state.auth_service.reset_password(
+            user_id,
+            request_body.new_password,
+        ):
+            raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+        write_audit(
+            request,
+            "admin.user.password.reset",
+            user_id=request.state.user["id"],
+            resource_type="user",
+            resource_id=user_id,
+        )
+        return {"reset": True}
+
+    @app.get("/api/admin/report-jobs")
+    def list_report_jobs(
+        request: Request,
+        limit: int = Query(default=100, ge=1, le=500),
+    ):
+        require_admin(request)
+        dispatcher = app.state.report_dispatcher
+        if dispatcher is None or not hasattr(dispatcher, "jobs"):
+            return []
+        return dispatcher.jobs.list_all(limit)
 
     @app.get("/health/live", include_in_schema=False)
     def health_live():

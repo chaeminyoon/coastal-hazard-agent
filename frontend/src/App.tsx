@@ -36,6 +36,7 @@ import {
 
 import {
   AnalysisContext,
+  AdminReportJob,
   AdminUser,
   AuditLog,
   ApiError,
@@ -53,6 +54,7 @@ import {
   ReportMaterial,
   ProvenanceEntry,
   SpatialSelectionAnalysis,
+  UserSession,
 } from "./api";
 import {
   conversationTitle,
@@ -344,6 +346,7 @@ function App() {
   const [authRequired, setAuthRequired] = useState(false);
   const [authUser, setAuthUser] = useState<AuthUser | null>(api.authState());
   const [accountOpen, setAccountOpen] = useState(false);
+  const [accountSettingsOpen, setAccountSettingsOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [regions, setRegions] = useState<Region[]>([]);
   const [sido, setSido] = useState("");
@@ -1242,6 +1245,10 @@ function App() {
               <ChevronDown size={13} />
             </button>
             {accountOpen && <div className="account-popover">
+              <button type="button" onClick={() => {
+                setAccountSettingsOpen(true);
+                setAccountOpen(false);
+              }}>계정 설정</button>
               {authUser.role === "admin" && <button type="button" onClick={() => {
                 setAdminOpen(true);
                 setAccountOpen(false);
@@ -1374,6 +1381,11 @@ function App() {
         onDelete={deleteConversation}
       />}
       {adminOpen && <AdminUserPanel onClose={() => setAdminOpen(false)} />}
+      {accountSettingsOpen && authUser && <AccountSettingsPanel
+        user={authUser}
+        onClose={() => setAccountSettingsOpen(false)}
+        onNotify={notify}
+      />}
       {reportSetupOpen && <ReportSetupDialog
         region={reportSetupRegion}
         materials={materials}
@@ -1575,7 +1587,9 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "auth.login.succeeded": "로그인 성공",
   "auth.login.failed": "로그인 실패",
   "auth.logout": "로그아웃",
+  "auth.password.change": "비밀번호 변경",
   "admin.user.create": "사용자 생성",
+  "admin.user.password.reset": "사용자 비밀번호 재설정",
   "admin.user.status.update": "사용자 상태 변경",
 };
 
@@ -1583,12 +1597,95 @@ function auditActionLabel(action: string) {
   return AUDIT_ACTION_LABELS[action] || action;
 }
 
+function AccountSettingsPanel({
+  user,
+  onClose,
+  onNotify,
+}: {
+  user: AuthUser;
+  onClose: () => void;
+  onNotify: (message: string, tone?: "success" | "error" | "info") => void;
+}) {
+  const [sessions, setSessions] = useState<UserSession[]>([]);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const dialogRef = useDialogKeyboard(onClose);
+
+  useEffect(() => {
+    api.sessions()
+      .then(setSessions)
+      .catch((caught) => setError(
+        caught instanceof Error ? caught.message : "세션 목록을 불러오지 못했습니다.",
+      ));
+  }, []);
+
+  const changePassword = async (event: FormEvent) => {
+    event.preventDefault();
+    setSubmitting(true);
+    setError("");
+    try {
+      await api.changePassword(currentPassword, newPassword);
+      setCurrentPassword("");
+      setNewPassword("");
+      onNotify("비밀번호를 변경했습니다.", "success");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "비밀번호를 변경하지 못했습니다.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const revoke = async (session: UserSession) => {
+    setError("");
+    try {
+      await api.revokeSession(session.id);
+      setSessions((current) => current.filter((item) => item.id !== session.id));
+      onNotify("선택한 세션을 종료했습니다.", "success");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "세션을 종료하지 못했습니다.");
+    }
+  };
+
+  return <div className="account-settings-overlay" onMouseDown={(event) => {
+    if (event.target === event.currentTarget) onClose();
+  }}>
+    <section ref={dialogRef} className="account-settings-dialog" role="dialog" aria-modal="true" aria-label="계정 설정">
+      <header>
+        <div><small>ACCOUNT SECURITY</small><h2>계정 설정</h2><p>{user.username}</p></div>
+        <button type="button" onClick={onClose}>닫기</button>
+      </header>
+      <form onSubmit={changePassword}>
+        <h3>비밀번호 변경</h3>
+        <label><span>현재 비밀번호</span><input aria-label="현재 비밀번호" type="password" minLength={8} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
+        <label><span>새 비밀번호</span><input aria-label="새 비밀번호" type="password" minLength={8} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
+        <button type="submit" disabled={submitting}>{submitting ? "변경 중" : "비밀번호 변경"}</button>
+      </form>
+      <section className="account-sessions" aria-label="로그인 세션">
+        <h3>로그인 세션</h3>
+        {sessions.map((session) => <article key={session.id}>
+          <div>
+            <strong>{session.created_ip || "내부 네트워크"} {session.current && <b>현재</b>}</strong>
+            <small>{formatHistoryTime(session.created_at)} 접속 · {formatHistoryTime(session.expires_at)} 만료</small>
+          </div>
+          {!session.current && <button type="button" aria-label={`${session.created_ip || "알 수 없는 위치"} 세션 종료`} onClick={() => revoke(session)}>종료</button>}
+        </article>)}
+      </section>
+      {error && <div className="admin-error" role="alert">{error}</div>}
+    </section>
+  </div>;
+}
+
 function AdminUserPanel({ onClose }: { onClose: () => void }) {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [reportJobs, setReportJobs] = useState<AdminReportJob[]>([]);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<"admin" | "user">("user");
+  const [resetUserId, setResetUserId] = useState("");
+  const [resetPassword, setResetPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const dialogRef = useDialogKeyboard(onClose);
@@ -1603,6 +1700,7 @@ function AdminUserPanel({ onClose }: { onClose: () => void }) {
       .catch((caught) => setError(caught instanceof Error ? caught.message : "사용자 목록을 불러오지 못했습니다."))
       .finally(() => setLoading(false));
     void refreshAuditLogs();
+    api.adminReportJobs().then(setReportJobs).catch(() => undefined);
   }, []);
 
   const createUser = async (event: FormEvent) => {
@@ -1635,6 +1733,20 @@ function AdminUserPanel({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const resetSelectedPassword = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!resetUserId) return;
+    setError("");
+    try {
+      await api.resetUserPassword(resetUserId, resetPassword);
+      setResetUserId("");
+      setResetPassword("");
+      void refreshAuditLogs();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "비밀번호를 재설정하지 못했습니다.");
+    }
+  };
+
   return <div className="admin-overlay" onMouseDown={(event) => {
     if (event.target === event.currentTarget) onClose();
   }}>
@@ -1653,9 +1765,24 @@ function AdminUserPanel({ onClose }: { onClose: () => void }) {
           <span className="admin-user-avatar">{user.username.slice(0, 1).toUpperCase()}</span>
           <div><strong>{user.username}</strong><small>{user.role === "admin" ? "관리자" : "사용자"}</small></div>
           <b className={`admin-user-status ${user.is_active ? "active" : "inactive"}`}>{user.is_active ? "활성" : "비활성"}</b>
+          <button type="button" onClick={() => setResetUserId(user.id)}>비밀번호 재설정</button>
           <button type="button" aria-label={`${user.username} 계정 ${user.is_active ? "비활성화" : "활성화"}`} onClick={() => toggleUser(user)}>{user.is_active ? "비활성화" : "활성화"}</button>
         </article>)}
       </div>
+      {resetUserId && <form className="admin-password-reset" onSubmit={resetSelectedPassword}>
+        <label><span>새 임시 비밀번호</span><input type="password" minLength={8} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} required /></label>
+        <button type="submit">재설정 적용</button>
+        <button type="button" onClick={() => setResetUserId("")}>취소</button>
+      </form>}
+      <section className="admin-jobs" aria-label="보고서 작업 현황">
+        <header><div><small>REPORT QUEUE</small><h3>보고서 작업 현황</h3></div><b>최근 {reportJobs.length}건</b></header>
+        {reportJobs.length === 0 && <p>표시할 보고서 작업이 없습니다.</p>}
+        {reportJobs.map((job) => <article key={job.job_id}>
+          <code>{job.job_id}</code>
+          <div><strong>{job.username}</strong><small>{job.region ? displayRegionName(job.region) : "전국"}</small></div>
+          <span>{job.stage || job.status} · {job.progress}/7</span>
+        </article>)}
+      </section>
       <section className="admin-audit" aria-label="접속 및 계정 변경 이력">
         <header><div><small>AUDIT TRAIL</small><h3>접속·변경 이력</h3></div><b>최근 {auditLogs.length}건</b></header>
         {auditLogs.length === 0 && <p>기록된 관리자 활동이 없습니다.</p>}

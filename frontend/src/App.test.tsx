@@ -276,6 +276,16 @@ describe("coastal chat workspace", () => {
         ip_address: "127.0.0.1",
         created_at: "2026-07-20T01:05:00+00:00",
       }]);
+      if (url === "/api/admin/report-jobs" && !init?.method) return response([{
+        job_id: "job-1",
+        username: "analyst",
+        region: "부산광역시 수영구",
+        status: "running",
+        stage: "analyze",
+        progress: 2,
+        created_at: "2026-07-20T01:06:00+00:00",
+        updated_at: "2026-07-20T01:07:00+00:00",
+      }]);
       if (url === "/api/admin/users" && init?.method === "POST") return response({
         id: "user-2", username: "reviewer", role: "user",
       });
@@ -300,8 +310,9 @@ describe("coastal chat workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "계정 메뉴 열기" }));
     fireEvent.click(screen.getByRole("button", { name: "사용자 관리" }));
     expect(await screen.findByRole("dialog", { name: "사용자 관리" })).toBeInTheDocument();
-    expect(screen.getByText("analyst")).toBeInTheDocument();
+    expect(screen.getAllByText("analyst")).toHaveLength(2);
     expect(await screen.findByText("로그인 성공")).toBeInTheDocument();
+    expect(await screen.findByText("job-1")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("새 사용자 아이디"), { target: { value: "reviewer" } });
     fireEvent.change(screen.getByLabelText("임시 비밀번호"), { target: { value: "reviewer-password" } });
@@ -310,6 +321,66 @@ describe("coastal chat workspace", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "analyst 계정 비활성화" }));
     await screen.findByText("비활성", { selector: ".admin-user-status" });
+  });
+
+  it("lets a signed-in user change the password and revoke sessions", async () => {
+    let changedPayload: Record<string, unknown> | null = null;
+    let revokedSession = "";
+    let regionRequests = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") {
+        regionRequests += 1;
+        return regionRequests === 1
+          ? errorResponse({ detail: "로그인이 필요합니다." }, 401)
+          : response(regions);
+      }
+      if (url === "/api/auth/login") return response({
+        user: { id: "user-1", username: "analyst", role: "user" },
+        csrf_token: "csrf-token",
+      });
+      if (url === "/api/auth/sessions") return response([
+        {
+          id: "current-session", current: true, created_ip: "192.168.2.10",
+          created_at: "2026-07-31T01:00:00+00:00",
+          expires_at: "2026-07-31T09:00:00+00:00",
+        },
+        {
+          id: "other-session", current: false, created_ip: "192.168.2.11",
+          created_at: "2026-07-31T02:00:00+00:00",
+          expires_at: "2026-07-31T10:00:00+00:00",
+        },
+      ]);
+      if (url === "/api/auth/change-password" && init?.method === "POST") {
+        changedPayload = JSON.parse(String(init.body));
+        return response({ changed: true });
+      }
+      if (url === "/api/auth/sessions/other-session" && init?.method === "DELETE") {
+        revokedSession = "other-session";
+        return response({ revoked: true });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "관리자 로그인" });
+    fireEvent.change(screen.getByLabelText("아이디"), { target: { value: "analyst" } });
+    fireEvent.change(screen.getByLabelText("비밀번호"), { target: { value: "current-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "로그인" }));
+    await screen.findByRole("heading", { name: "연안재해 에이전트" });
+
+    fireEvent.click(screen.getByRole("button", { name: "계정 메뉴 열기" }));
+    fireEvent.click(screen.getByRole("button", { name: "계정 설정" }));
+    const dialog = await screen.findByRole("dialog", { name: "계정 설정" });
+    fireEvent.change(within(dialog).getByLabelText("현재 비밀번호"), { target: { value: "current-password" } });
+    fireEvent.change(within(dialog).getByLabelText("새 비밀번호"), { target: { value: "updated-password" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "비밀번호 변경" }));
+    await waitFor(() => expect(changedPayload).toEqual({
+      current_password: "current-password",
+      new_password: "updated-password",
+    }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "192.168.2.11 세션 종료" }));
+    await waitFor(() => expect(revokedSession).toBe("other-session"));
   });
 
   it("opens and closes the primary navigation from the compact header", async () => {
