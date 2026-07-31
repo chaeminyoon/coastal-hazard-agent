@@ -25,6 +25,109 @@ afterEach(() => {
 });
 
 describe("coastal chat workspace", () => {
+  it("consumes streamed query progress and renders the grounded result", async () => {
+    const queryResult = {
+      question: "고위험 지역을 알려줘",
+      region: "부산광역시 수영구",
+      answer: "남천2동의 고위험 비율이 가장 높습니다.",
+      queries: ["SELECT 21.4 AS high_pct"],
+      results: [{ columns: ["지역", "고위험비율"], rows: [["남천2동", 21.4]] }],
+      grounded: true,
+    };
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") {
+        return Promise.resolve(new Response(
+          [
+            JSON.stringify({ type: "status", message: "원자료를 집계하고 있습니다." }),
+            JSON.stringify({ type: "result", data: queryResult }),
+          ].join("\n") + "\n",
+          { headers: { "Content-Type": "application/x-ndjson" } },
+        ));
+      }
+      throw new Error(`unexpected request: ${url}`);
+    }));
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "고위험 지역을 알려줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByText("남천2동의 고위험 비율이 가장 높습니다."))
+      .toBeInTheDocument();
+  });
+
+  it("lets the user stop a long-running data query", async () => {
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    }));
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "고위험 지역을 오래 분석해줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "질의 중단" }));
+
+    expect(await screen.findByText("질의를 중단했습니다.")).toBeInTheDocument();
+  });
+
+  it("retries a failed query and copies its answer with SQL", async () => {
+    let queryAttempts = 0;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const queryResult = {
+      question: "고위험 지역을 알려줘",
+      region: "부산광역시 수영구",
+      answer: "남천2동이 가장 높습니다.",
+      queries: ["SELECT '남천2동' AS name"],
+      results: [{ columns: ["지역"], rows: [["남천2동"]] }],
+      grounded: true,
+    };
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") {
+        queryAttempts += 1;
+        return queryAttempts === 1
+          ? errorResponse({ detail: "일시적인 조회 오류" }, 503)
+          : response(queryResult);
+      }
+      throw new Error(`unexpected request: ${url}`);
+    }));
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "고위험 지역을 알려줘" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "질의 다시 시도" }));
+    expect(await screen.findByText("남천2동이 가장 높습니다.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "답변과 SQL 복사" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(
+      "남천2동이 가장 높습니다.\n\nSQL\nSELECT '남천2동' AS name",
+    ));
+    expect(screen.getByRole("status")).toHaveTextContent("답변과 SQL을 복사했습니다.");
+  });
+
   it("shows raw-value drivers in a selected-grid chat analysis", () => {
     render(<SpatialSelectionMessage
       result={{
@@ -678,6 +781,50 @@ describe("coastal chat workspace", () => {
     await waitFor(() => expect(reportReads).toBe(2));
     expect(await screen.findByText("완료")).toBeInTheDocument();
     expect(await screen.findByText("완료 보고서")).toBeInTheDocument();
+  });
+
+  it("announces a background report completion in the global toast", async () => {
+    let completed: (() => void) | undefined;
+    let reportReads = 0;
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-toast", status: "queued" });
+      }
+      if (url === "/api/reports/job-toast") {
+        reportReads += 1;
+        return response({
+          job_id: "job-toast",
+          status: reportReads === 1 ? "running" : "completed",
+          stage: reportReads === 1 ? "analyze" : "convert",
+          progress: reportReads === 1 ? 2 : 7,
+          result: {},
+          errors: [],
+        });
+      }
+      if (url === "/api/reports/job-toast/preview") return response({ markdown: "# 보고서" });
+      if (url === "/api/reports/job-toast/provenance") return response([]);
+      if (url.startsWith("/api/conversations/")) return response({});
+      throw new Error(`unexpected request: ${url}`);
+    }));
+    vi.stubGlobal("EventSource", class {
+      addEventListener(type: string, listener: () => void) {
+        if (type === "job_completed") completed = listener;
+      }
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    fireEvent.change(
+      screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요"),
+      { target: { value: "/보고서작성" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    await screen.findByText("작성 중");
+    act(() => completed?.());
+
+    expect(await screen.findByRole("status")).toHaveTextContent("보고서 작성이 완료되었습니다.");
   });
 
   it("uses an accessible, consistently aligned report stage list", async () => {

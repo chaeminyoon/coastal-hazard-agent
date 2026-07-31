@@ -21,6 +21,32 @@ def test_api_module_exists():
     assert API_SPEC is not None
 
 
+def test_query_stream_emits_status_then_grounded_result():
+    client = _client()
+
+    with client.stream(
+        "POST",
+        "/api/queries/stream",
+        json={
+            "question": "수영구 고위험 지역을 알려줘",
+            "region": "부산광역시 수영구",
+            "scope": "selected_region",
+        },
+    ) as response:
+        lines = [line for line in response.iter_lines() if line]
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    events = [__import__("json").loads(line) for line in lines]
+    assert events[0] == {
+        "type": "status",
+        "message": "DuckDB에서 근거 데이터를 조회하고 있습니다.",
+    }
+    assert events[-1]["type"] == "result"
+    assert events[-1]["data"]["grounded"] is True
+    assert events[-1]["data"]["answer"].startswith("남천2동")
+
+
 class FakeQueryService:
     def regions(self):
         return [

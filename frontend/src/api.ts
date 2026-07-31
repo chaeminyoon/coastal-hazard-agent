@@ -75,6 +75,14 @@ export type QueryResult = {
   } | null;
 };
 
+export type QueryRequestPayload = {
+  question: string;
+  region: string | null;
+  scope: string;
+  history: ChatHistoryItem[];
+  analysis_context: AnalysisContext;
+};
+
 export type McpChart = {
   chart: string;
   columns: string[];
@@ -328,6 +336,26 @@ export class ApiError extends Error {
   }
 }
 
+function apiErrorMessage(body: { detail?: unknown }, status: number) {
+  const detail = body.detail;
+  const messages = Array.isArray(detail)
+    ? detail.flatMap((item) => (
+      typeof item === "string"
+        ? [item]
+        : item && typeof item === "object" && "msg" in item && typeof item.msg === "string"
+          ? [item.msg]
+          : []
+    ))
+    : [];
+  return typeof detail === "string"
+    ? detail
+    : messages.length
+      ? messages.join(" · ")
+      : detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string"
+        ? detail.message
+        : `요청에 실패했습니다. (${status})`;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const multipart = typeof FormData !== "undefined" && init?.body instanceof FormData;
   const headers = new Headers(init?.headers);
@@ -357,23 +385,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { detail?: unknown };
-    const detail = body.detail;
-    const messages = Array.isArray(detail)
-      ? detail.flatMap((item) => (
-        typeof item === "string"
-          ? [item]
-          : item && typeof item === "object" && "msg" in item && typeof item.msg === "string"
-            ? [item.msg]
-            : []
-      ))
-      : [];
-    const message = typeof detail === "string"
-      ? detail
-      : messages.length
-        ? messages.join(" · ")
-        : detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string"
-          ? detail.message
-          : `요청에 실패했습니다. (${response.status})`;
+    const message = apiErrorMessage(body, response.status);
     if (response.status === 401 && typeof window !== "undefined") {
       authenticatedUser = null;
       window.dispatchEvent(new Event("coastal:unauthorized"));
@@ -381,6 +393,67 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     throw new ApiError(message, response.status);
   }
   return response.json();
+}
+
+async function streamQuery(
+  payload: QueryRequestPayload,
+  options: {
+    signal?: AbortSignal;
+    onStatus?: (message: string) => void;
+  } = {},
+): Promise<QueryResult> {
+  const headers = new Headers({
+    "Content-Type": "application/json",
+    Accept: "application/x-ndjson",
+  });
+  if (csrfToken) headers.set("X-CSRF-Token", csrfToken);
+  const response = await fetch("/api/queries", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    headers,
+    credentials: "same-origin",
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({})) as { detail?: unknown };
+    if (response.status === 401 && typeof window !== "undefined") {
+      authenticatedUser = null;
+      window.dispatchEvent(new Event("coastal:unauthorized"));
+    }
+    throw new ApiError(apiErrorMessage(body, response.status), response.status);
+  }
+  const contentType = response.headers?.get("Content-Type") || "";
+  if (!contentType.includes("application/x-ndjson") || !response.body) {
+    return response.json();
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result: QueryResult | null = null;
+  const consume = (line: string) => {
+    if (!line.trim()) return;
+    const event = JSON.parse(line) as {
+      type: "status" | "result" | "error";
+      message?: string;
+      data?: QueryResult;
+    };
+    if (event.type === "status" && event.message) options.onStatus?.(event.message);
+    if (event.type === "error") throw new Error(event.message || "데이터 질의에 실패했습니다.");
+    if (event.type === "result" && event.data) result = event.data;
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    lines.forEach(consume);
+    if (done) break;
+  }
+  consume(buffer);
+  if (!result) throw new Error("데이터 질의 결과를 받지 못했습니다.");
+  return result;
 }
 
 export const api = {
@@ -429,14 +502,7 @@ export const api = {
     method: "PUT",
     body: JSON.stringify(payload),
   }),
-  query: (payload: {
-    question: string;
-    region: string | null;
-    scope: string;
-    history: ChatHistoryItem[];
-    analysis_context: AnalysisContext;
-  }) =>
-    request<QueryResult>("/api/queries", { method: "POST", body: JSON.stringify(payload) }),
+  query: streamQuery,
   compare: (regions: string[]) =>
     request<ComparisonResult>("/api/comparisons", {
       method: "POST",

@@ -11,6 +11,7 @@ import {
   ChevronDown,
   CircleAlert,
   Code2,
+  Copy,
   Database,
   FileChartColumn,
   FileText,
@@ -26,8 +27,10 @@ import {
   PanelLeft,
   Plus,
   Radar,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
+  Square,
   X,
 } from "lucide-react";
 
@@ -101,6 +104,13 @@ type ChatMessage = {
   provenance?: ProvenanceEntry[];
   region?: string | null;
   analysisContext?: AnalysisContext;
+  startedAt?: number;
+  queryRequest?: {
+    question: string;
+    region: string | null;
+    history: ChatHistoryItem[];
+    context: AnalysisContext;
+  };
 };
 
 let messageSequence = 0;
@@ -297,6 +307,10 @@ function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sending, setSending] = useState(false);
   const [loadError, setLoadError] = useState("");
+  const [toast, setToast] = useState<{
+    message: string;
+    tone: "success" | "error" | "info";
+  } | null>(null);
   const [spatialOpen, setSpatialOpen] = useState(false);
   const [spatialRegion, setSpatialRegion] = useState<string | null>(null);
   const [spatialContext, setSpatialContext] = useState("");
@@ -319,12 +333,24 @@ function App() {
   const streamEnd = useRef<HTMLDivElement | null>(null);
   const eventSources = useRef<EventSource[]>([]);
   const reportPollers = useRef<globalThis.Map<string, number>>(new globalThis.Map());
+  const activeQueries = useRef<globalThis.Map<string, AbortController>>(new globalThis.Map());
   const conversationSaveActive = useRef(false);
   const pendingConversationSave = useRef<{
     id: string;
     payload: Parameters<typeof api.saveConversation>[1];
   } | null>(null);
   const resumeAttemptedForUser = useRef<string | null>(null);
+
+  const notify = (
+    message: string,
+    tone: "success" | "error" | "info" = "info",
+  ) => setToast({ message, tone });
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   const loadRegions = async () => {
     try {
@@ -400,7 +426,9 @@ function App() {
               current.startsWith("대화 자동 저장 실패:") ? "" : current
             ));
           } catch (error) {
-            setLoadError(`대화 자동 저장 실패: ${error instanceof Error ? error.message : "알 수 없는 오류"}`);
+            const message = `대화 자동 저장 실패: ${error instanceof Error ? error.message : "알 수 없는 오류"}`;
+            setLoadError(message);
+            notify(message, "error");
           }
         }
       } finally {
@@ -534,15 +562,28 @@ function App() {
       if (reportPollers.current.has(jobId)) return;
       void poll();
     };
-    const finish = () => {
+    const finish = (
+      message: string,
+      tone: "success" | "error" | "info",
+    ) => {
       stopPolling();
       void refreshReport(jobId, id);
       source.close();
+      notify(message, tone);
     };
     source.addEventListener("stage_completed", () => void refreshReport(jobId, id));
-    source.addEventListener("job_completed", finish);
-    source.addEventListener("job_failed", finish);
-    source.addEventListener("job_cancelled", finish);
+    source.addEventListener(
+      "job_completed",
+      () => finish("보고서 작성이 완료되었습니다.", "success"),
+    );
+    source.addEventListener(
+      "job_failed",
+      () => finish("보고서 작업이 실패했습니다.", "error"),
+    );
+    source.addEventListener(
+      "job_cancelled",
+      () => finish("보고서 작업이 취소되었습니다.", "info"),
+    );
     source.addEventListener("error", startPolling);
   };
 
@@ -647,37 +688,94 @@ function App() {
     queryContext: AnalysisContext,
   ) => {
     const id = messageId();
+    const queryRequest = {
+      question,
+      region: queryRegion,
+      history,
+      context: queryContext,
+    };
     setMessages((current) => [...current, {
       id,
       role: "assistant",
       kind: "loading",
       text: "DuckDB에서 근거 데이터를 조회하고 있습니다.",
       analysisContext: queryContext,
+      startedAt: Date.now(),
+      queryRequest,
     }]);
+    await executeDataQuery(id, queryRequest);
+  };
+
+  const executeDataQuery = async (
+    id: string,
+    queryRequest: NonNullable<ChatMessage["queryRequest"]>,
+  ) => {
+    const controller = new AbortController();
+    activeQueries.current.set(id, controller);
+    patchMessage(id, {
+      kind: "loading",
+      text: "DuckDB에서 근거 데이터를 조회하고 있습니다.",
+      startedAt: Date.now(),
+      queryRequest,
+    });
     try {
       const query = await api.query({
-        question,
-        region: queryRegion,
-        scope: queryRegion ? "selected_region" : "national",
-        history,
-        analysis_context: queryContextPayload(queryContext),
+        question: queryRequest.question,
+        region: queryRequest.region,
+        scope: queryRequest.region ? "selected_region" : "national",
+        history: queryRequest.history,
+        analysis_context: queryContextPayload(queryRequest.context),
+      }, {
+        signal: controller.signal,
+        onStatus: (message) => patchMessage(id, { text: message }),
       });
       patchMessage(id, { kind: "query", query });
-      const mapSelection = queryMapSelection(query, queryContext.grades);
+      const mapSelection = queryMapSelection(query, queryRequest.context.grades);
       const shouldSyncMap = spatialOpen
-        || isSpatialDisplayRequest(question);
+        || isSpatialDisplayRequest(queryRequest.question);
       if (shouldSyncMap) {
-        setSpatialRegion(query.region || queryRegion);
-        setSpatialContext(question);
+        setSpatialRegion(query.region || queryRequest.region);
+        setSpatialContext(queryRequest.question);
         setSpatialGrades(mapSelection.grades);
         setSpatialFocusNames(mapSelection.focusNames);
         setSpatialOpen(true);
       }
     } catch (error) {
+      const aborted = error instanceof DOMException && error.name === "AbortError";
       patchMessage(id, {
         kind: "error",
-        text: error instanceof Error ? error.message : "데이터 질의에 실패했습니다.",
+        text: aborted
+          ? "질의를 중단했습니다."
+          : error instanceof Error ? error.message : "데이터 질의에 실패했습니다.",
       });
+      if (!aborted) notify(
+        error instanceof Error ? error.message : "데이터 질의에 실패했습니다.",
+        "error",
+      );
+    } finally {
+      activeQueries.current.delete(id);
+    }
+  };
+
+  const cancelDataQuery = (message: ChatMessage) => {
+    activeQueries.current.get(message.id)?.abort();
+  };
+
+  const retryDataQuery = async (message: ChatMessage) => {
+    if (!message.queryRequest) return;
+    await executeDataQuery(message.id, message.queryRequest);
+  };
+
+  const copyQuery = async (message: ChatMessage) => {
+    if (!message.query) return;
+    const sql = message.query.queries.length
+      ? `\n\nSQL\n${message.query.queries.join("\n\n")}`
+      : "";
+    try {
+      await navigator.clipboard.writeText(`${message.query.answer}${sql}`);
+      notify("답변과 SQL을 복사했습니다.", "success");
+    } catch {
+      notify("클립보드에 복사하지 못했습니다.", "error");
     }
   };
 
@@ -1117,6 +1215,9 @@ function App() {
                 onSaveReport={(markdown) => saveDirectReport(message, markdown)}
                 onCancelReport={() => cancelReport(message)}
                 onRetryReport={() => retryReport(message)}
+                onCancelQuery={() => cancelDataQuery(message)}
+                onRetryQuery={() => retryDataQuery(message)}
+                onCopyQuery={() => copyQuery(message)}
               />
             ))}
             <div ref={streamEnd} />
@@ -1208,6 +1309,11 @@ function App() {
       />}
       {adminOpen && <AdminUserPanel onClose={() => setAdminOpen(false)} />}
       {authRequired && authUser && <LoginScreen reauth onAuthenticated={handleAuthenticated} />}
+      {toast && <div className={`toast ${toast.tone}`} role="status" aria-live="polite">
+        {toast.tone === "error" ? <CircleAlert size={17} /> : <Check size={17} />}
+        <span>{toast.message}</span>
+        <button type="button" aria-label="알림 닫기" onClick={() => setToast(null)}><X size={14} /></button>
+      </div>}
     </div>
   );
 }
@@ -1496,6 +1602,9 @@ function ChatTurn({
   onSaveReport,
   onCancelReport,
   onRetryReport,
+  onCancelQuery,
+  onRetryQuery,
+  onCopyQuery,
 }: {
   message: ChatMessage;
   region: string | null;
@@ -1513,20 +1622,34 @@ function ChatTurn({
   onSaveReport: (markdown: string) => Promise<void>;
   onCancelReport: () => Promise<void>;
   onRetryReport: () => Promise<void>;
+  onCancelQuery: () => void;
+  onRetryQuery: () => Promise<void>;
+  onCopyQuery: () => Promise<void>;
 }) {
   const user = message.role === "user";
   return <article className={`chat-turn ${user ? "user-turn" : "assistant-turn"}`}>
     <div className="turn-body">
       <div className="turn-meta"><strong>{user ? "나" : "연안재해 에이전트"}</strong></div>
       {message.kind === "text" && <p className="plain-message">{message.text}</p>}
-      {message.kind === "loading" && <LoadingMessage text={message.text || "처리 중입니다."} />}
-      {message.kind === "error" && <div className="message-error"><CircleAlert size={17} /> {message.text}</div>}
+      {message.kind === "loading" && <LoadingMessage
+        text={message.text || "처리 중입니다."}
+        startedAt={message.startedAt}
+        onCancel={message.queryRequest ? onCancelQuery : undefined}
+      />}
+      {message.kind === "error" && <div className="message-error">
+        <CircleAlert size={17} /> <span>{message.text}</span>
+        {message.queryRequest && <button type="button" onClick={() => void onRetryQuery()}>
+          <RotateCcw size={14} /> 질의 다시 시도
+        </button>}
+      </div>}
       {message.kind === "query" && message.query && <QueryMessage
         result={message.query}
         materialSelected={materialSelected}
         onToggleMaterial={onToggleMaterial}
         selectedMaterialIds={selectedMaterialIds}
         onToggleMcpMaterial={onToggleMcpMaterial}
+        onRetry={() => void onRetryQuery()}
+        onCopy={() => void onCopyQuery()}
       />}
       {message.kind === "comparison" && message.comparison && <ComparisonMessage
         result={message.comparison}
@@ -1556,8 +1679,30 @@ function ChatTurn({
   </article>;
 }
 
-function LoadingMessage({ text }: { text: string }) {
-  return <div className="thinking"><span><i /><i /><i /></span><p>{text}</p></div>;
+function LoadingMessage({
+  text,
+  startedAt,
+  onCancel,
+}: {
+  text: string;
+  startedAt?: number;
+  onCancel?: () => void;
+}) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!startedAt) return;
+    const update = () => setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+  return <div className="thinking">
+    <span><i /><i /><i /></span>
+    <p>{text}{startedAt ? ` · ${elapsed}초` : ""}</p>
+    {onCancel && <button type="button" aria-label="질의 중단" onClick={onCancel}>
+      <Square size={12} /> 중단
+    </button>}
+  </div>;
 }
 
 export function SpatialSelectionMessage({
@@ -1609,12 +1754,16 @@ function QueryMessage({
   onToggleMaterial,
   selectedMaterialIds,
   onToggleMcpMaterial,
+  onRetry,
+  onCopy,
 }: {
   result: QueryResult;
   materialSelected: boolean;
   onToggleMaterial: () => void;
   selectedMaterialIds: string[];
   onToggleMcpMaterial: (material: ReportMaterial) => void;
+  onRetry: () => void;
+  onCopy: () => void;
 }) {
   const table = result.results.find((item) => item.columns.length && item.rows.length);
   const [mcpAnalysis, setMcpAnalysis] = useState<McpAnalysisResult | null>(null);
@@ -1739,6 +1888,12 @@ function QueryMessage({
     <p className="answer-copy">{displayRegionText(result.answer, result.region ? [result.region] : [])}</p>
     <InlineQueryAnalysis results={result.results} />
     <div className="query-actions">
+      <button type="button" aria-label="답변과 SQL 복사" onClick={onCopy}>
+        <Copy size={14} /> 복사
+      </button>
+      <button type="button" aria-label="질의 다시 시도" onClick={onRetry}>
+        <RotateCcw size={14} /> 다시 실행
+      </button>
       <button
         className={`material-toggle ${materialSelected ? "selected" : ""}`}
         aria-label={

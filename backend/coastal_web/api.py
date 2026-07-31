@@ -587,8 +587,7 @@ def create_app(
     def regions():
         return app.state.query_service.regions()
 
-    @app.post("/api/queries")
-    def query(request: QueryRequest, http_request: Request):
+    def execute_query(request: QueryRequest, http_request: Request) -> dict:
         analysis_context = (
             request.analysis_context.model_dump()
             if request.analysis_context
@@ -651,6 +650,41 @@ def create_app(
             ),
         )
         return result
+
+    def query_stream_response(request: QueryRequest, http_request: Request):
+        async def events():
+            yield json.dumps(
+                {
+                    "type": "status",
+                    "message": "DuckDB에서 근거 데이터를 조회하고 있습니다.",
+                },
+                ensure_ascii=False,
+            ) + "\n"
+            try:
+                result = await run_in_threadpool(execute_query, request, http_request)
+                yield json.dumps(
+                    {"type": "result", "data": result},
+                    ensure_ascii=False,
+                    default=str,
+                ) + "\n"
+            except (HTTPException, ValueError) as error:
+                detail = error.detail if isinstance(error, HTTPException) else str(error)
+                yield json.dumps(
+                    {"type": "error", "message": detail},
+                    ensure_ascii=False,
+                ) + "\n"
+
+        return StreamingResponse(events(), media_type="application/x-ndjson")
+
+    @app.post("/api/queries")
+    async def query(request: QueryRequest, http_request: Request):
+        if "application/x-ndjson" in http_request.headers.get("accept", ""):
+            return query_stream_response(request, http_request)
+        return await run_in_threadpool(execute_query, request, http_request)
+
+    @app.post("/api/queries/stream")
+    async def query_stream(request: QueryRequest, http_request: Request):
+        return query_stream_response(request, http_request)
 
     @app.post("/api/comparisons")
     def compare(request: ComparisonRequest, http_request: Request):
