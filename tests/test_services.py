@@ -76,6 +76,30 @@ def test_query_service_returns_regions_and_raw_query_results():
     ]
 
 
+def test_query_service_replaces_non_finite_result_values_with_null():
+    class NonFiniteEngine:
+        def run(self, _sql, limit=200):
+            return ["nan_value", "positive_inf", "negative_inf", "valid"], [
+                (float("nan"), float("inf"), float("-inf"), 1.5),
+            ]
+
+    service = QueryService(
+        engine_factory=NonFiniteEngine,
+        ask_fn=lambda *_args, **_kwargs: {
+            "answer": "결측 수치를 제외하고 조회했습니다.",
+            "queries": ["SELECT metric FROM grid"],
+            "grounded": True,
+        },
+    )
+
+    result = service.ask("결측 수치를 조회해줘")
+
+    assert result["results"] == [{
+        "columns": ["nan_value", "positive_inf", "negative_inf", "valid"],
+        "rows": [[None, None, None, 1.5]],
+    }]
+
+
 def test_query_service_builds_mcp_dataset_from_region_grid_raw_values():
     class McpDatasetEngine:
         def __init__(self):

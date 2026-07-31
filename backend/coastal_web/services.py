@@ -1,5 +1,6 @@
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -31,6 +32,17 @@ PUBLIC_KEYS = {
     "report_hwpx_path",
     "errors",
 }
+
+
+def _json_safe(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
 
 SPATIAL_FACTOR_GROUPS = {
     "위해성": ["강풍", "강우", "해일", "파랑", "해수면 상승"],
@@ -904,12 +916,12 @@ class QueryService:
         )
         safe_limit = max(1, min(int(limit), 2000))
         columns, rows = engine.run(sql, limit=safe_limit)
-        return {
+        return _json_safe({
             "source": "duckdb_grid_raw",
             "query": sql,
             "columns": list(columns),
             "rows": [list(row) for row in rows],
-        }
+        })
 
     @staticmethod
     def _quote(value: str) -> str:
@@ -984,7 +996,7 @@ class QueryService:
             if leader
             else "비교할 데이터가 없습니다."
         )
-        return {
+        return _json_safe({
             "regions": regions,
             "summary": summary,
             "distribution": distribution,
@@ -995,7 +1007,7 @@ class QueryService:
             ],
             "answer": answer,
             "grounded": bool(summary),
-        }
+        })
 
     def ask(
         self,
@@ -1119,7 +1131,7 @@ class QueryService:
                 "선택 영역과 지역 전체 등 비교 범위를 함께 조회하지 못해 "
                 "답변을 확정하지 않았습니다. 질문을 다시 실행해 주세요."
             )
-        return {
+        return _json_safe({
             "question": question,
             "region": region,
             "answer": answer,
@@ -1136,7 +1148,7 @@ class QueryService:
                 if selection
                 else None
             ),
-        }
+        })
 
 
 class ReportManager:
