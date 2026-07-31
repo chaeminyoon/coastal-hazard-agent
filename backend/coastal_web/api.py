@@ -942,8 +942,27 @@ def create_app(
         return created
 
     @app.post("/api/reports/{job_id}/revisions")
-    def revise_report(job_id: str, request: RevisionRequest, http_request: Request):
+    def revise_report(
+        job_id: str,
+        request: RevisionRequest,
+        http_request: Request,
+        response: Response,
+    ):
         ensure_report_access(job_id, http_request)
+        if app.state.report_dispatcher is not None:
+            queued = app.state.report_dispatcher.submit_edit(
+                http_request.state.user["id"],
+                job_id,
+                "revision",
+                request.model_dump(),
+            )
+            if queued is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="완료된 보고서만 수정할 수 있습니다.",
+                )
+            response.status_code = status.HTTP_202_ACCEPTED
+            return queued
         ensure_report_loaded(job_id, http_request)
         try:
             revision = app.state.report_manager.revise(
@@ -977,8 +996,23 @@ def create_app(
         job_id: str,
         request: ReportContentRequest,
         http_request: Request,
+        response: Response,
     ):
         ensure_report_access(job_id, http_request)
+        if app.state.report_dispatcher is not None:
+            queued = app.state.report_dispatcher.submit_edit(
+                http_request.state.user["id"],
+                job_id,
+                "content",
+                request.model_dump(),
+            )
+            if queued is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="완료된 보고서만 직접 편집할 수 있습니다.",
+                )
+            response.status_code = status.HTTP_202_ACCEPTED
+            return queued
         ensure_report_loaded(job_id, http_request)
         try:
             revision = app.state.report_manager.save_content(job_id, request.markdown)

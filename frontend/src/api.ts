@@ -195,6 +195,12 @@ export type ReportRevision = {
   report_md_path?: string;
 };
 
+export type ReportEditQueued = {
+  job_id: string;
+  task_id: string;
+  status: "queued";
+};
+
 export type ReportJob = {
   job_id: string;
   status: "queued" | "running" | "cancel_requested" | "cancelled" | "completed" | "failed";
@@ -469,12 +475,12 @@ export const api = {
   provenanceDetail: (jobId: string, evidenceId: string) =>
     request<ProvenanceEntry>(`/api/reports/${jobId}/provenance/${evidenceId}`),
   revise: (jobId: string, payload: { section: string; instruction: string }) =>
-    request<ReportRevision>(`/api/reports/${jobId}/revisions`, {
+    request<ReportRevision | ReportEditQueued>(`/api/reports/${jobId}/revisions`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),
   saveReportContent: (jobId: string, markdown: string) =>
-    request<ReportRevision>(`/api/reports/${jobId}/content`, {
+    request<ReportRevision | ReportEditQueued>(`/api/reports/${jobId}/content`, {
       method: "PUT",
       body: JSON.stringify({ markdown }),
     }),

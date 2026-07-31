@@ -830,6 +830,31 @@ def test_report_manager_saves_direct_markdown_edit_as_a_new_version(tmp_path):
     assert manager.get(created["job_id"])["result"]["revision_count"] == 1
 
 
+def test_report_manager_runs_direct_edit_with_progress_updates(tmp_path):
+    updates = []
+    manager = ReportManager(
+        graph_factory=FakeGraph,
+        output_root=tmp_path,
+        auto_start=False,
+        on_update=lambda update: updates.append(update),
+    )
+    created = manager.create({"region": "부산광역시 수영구", "make_hwpx": False})
+    manager.run(created["job_id"])
+    updates.clear()
+
+    result = manager.run_edit(
+        created["job_id"],
+        "content",
+        {"markdown": "# 보고서\n\n비동기로 직접 다듬은 설명이다.\n"},
+    )
+
+    assert result["mode"] == "direct_edit"
+    assert updates[0]["status"] == "running"
+    assert updates[0]["stage"] == "revision"
+    assert updates[-1]["status"] == "completed"
+    assert updates[-1]["result"]["revision_count"] == 1
+
+
 def test_report_manager_rejects_new_unsupported_number_in_direct_edit(tmp_path):
     manager = ReportManager(
         graph_factory=FakeGraph,

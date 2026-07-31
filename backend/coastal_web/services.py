@@ -1713,6 +1713,42 @@ class ReportManager:
             record["errors"] = converted.get("errors", record["errors"])
         return revision
 
+    def run_edit(self, job_id: str, operation: str, payload: dict) -> dict:
+        record = self.jobs.get(job_id)
+        if record is None:
+            raise KeyError(job_id)
+        record["status"] = "running"
+        record["stage"] = "revision"
+        self._notify(record)
+        record["status"] = "completed"
+        try:
+            if operation == "revision":
+                result = self.revise(
+                    job_id,
+                    str(payload.get("section", "")),
+                    str(payload.get("instruction", "")),
+                )
+            elif operation == "content":
+                result = self.save_content(job_id, str(payload.get("markdown", "")))
+            else:
+                raise ValueError(f"지원하지 않는 보고서 편집 작업입니다: {operation}")
+            record["status"] = "completed"
+            record["stage"] = "revision"
+            self._event(record, "completed", {"revision": result})
+            self._notify(record)
+            return result
+        except Exception as error:
+            record["status"] = "failed"
+            record["errors"].append(str(error))
+            record["events"].append({
+                "index": len(record["events"]),
+                "type": "job_failed",
+                "stage": "revision",
+                "data": {"error": str(error)},
+            })
+            self._notify(record)
+            raise
+
     def get(self, job_id: str) -> dict | None:
         record = self.jobs.get(job_id)
         if record is None:

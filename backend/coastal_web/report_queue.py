@@ -79,6 +79,32 @@ class ReportWorker:
         manager.run(job_id)
         return self.jobs.get_any(job_id)
 
+    def run_edit(self, job_id: str, operation: str, payload: dict) -> dict:
+        saved = self.jobs.get_any(job_id)
+        if saved is None:
+            raise KeyError(job_id)
+
+        def persist(update: dict) -> None:
+            self.jobs.update(
+                job_id,
+                status=update["status"],
+                stage=update["stage"],
+                progress=update["progress"],
+                result=update["result"],
+                errors=update["errors"],
+            )
+
+        manager = self.manager_factory(
+            output_root=self.output_root,
+            spatial_export_root=self.spatial_export_root,
+            mcp_output_root=self.mcp_output_root,
+            auto_start=False,
+            on_update=persist,
+        )
+        manager.restore(saved, materials=self.jobs.materials(job_id))
+        manager.run_edit(job_id, operation, payload)
+        return self.jobs.get_any(job_id)
+
 
 def execute_report_job(job_id: str) -> dict:
     from .config import Settings
@@ -94,6 +120,24 @@ def execute_report_job(job_id: str) -> dict:
             spatial_export_root=settings.artifact_root / "spatial_maps",
             mcp_output_root=settings.artifact_root / "mcp",
         ).run(job_id)
+    finally:
+        engine.dispose()
+
+
+def execute_report_edit_job(job_id: str, operation: str, payload: dict) -> dict:
+    from .config import Settings
+
+    settings = Settings.from_env()
+    if not settings.database_url:
+        raise RuntimeError("COASTAL_DATABASE_URL 설정이 필요합니다.")
+    engine = create_database_engine(settings.database_url)
+    try:
+        return ReportWorker(
+            ReportJobRepository(engine),
+            output_root=settings.artifact_root / "jobs",
+            spatial_export_root=settings.artifact_root / "spatial_maps",
+            mcp_output_root=settings.artifact_root / "mcp",
+        ).run_edit(job_id, operation, payload)
     finally:
         engine.dispose()
 
@@ -122,6 +166,20 @@ class ReportQueue:
             failure_ttl=604800,
         )
         return {"job_id": job.id, "status": "queued"}
+
+    def enqueue_edit(self, job_id: str, operation: str, payload: dict) -> dict:
+        task_id = f"{job_id}-edit-{uuid.uuid4().hex[:8]}"
+        job = self.queue.enqueue(
+            execute_report_edit_job,
+            job_id,
+            operation,
+            payload,
+            job_id=task_id,
+            job_timeout="30m",
+            result_ttl=86400,
+            failure_ttl=604800,
+        )
+        return {"job_id": job_id, "task_id": job.id, "status": "queued"}
 
     def cancel(self, job_id: str) -> bool:
         job = self.queue.fetch_job(job_id)
@@ -210,3 +268,34 @@ class ReportDispatcher:
                 "materials": self.jobs.materials(job_id),
             },
         )
+
+    def submit_edit(
+        self,
+        user_id: str,
+        job_id: str,
+        operation: str,
+        payload: dict,
+    ) -> dict | None:
+        current = self.jobs.get(user_id, job_id)
+        if current is None or current["status"] != "completed":
+            return None
+        self.jobs.update(
+            job_id,
+            status="queued",
+            stage="revision",
+            progress=current["progress"],
+            result=current["result"],
+            errors=current["errors"],
+        )
+        try:
+            return self.queue.enqueue_edit(job_id, operation, payload)
+        except Exception:
+            self.jobs.update(
+                job_id,
+                status="completed",
+                stage=current["stage"],
+                progress=current["progress"],
+                result=current["result"],
+                errors=current["errors"],
+            )
+            raise

@@ -1750,7 +1750,11 @@ describe("coastal chat workspace", () => {
       }
       if (url === "/api/reports/job-complete/revisions") {
         revisionPayload = JSON.parse(String(init?.body));
-        return response({ revision: 1, section: "6.2 정책 제언" });
+        return response({
+          job_id: "job-complete",
+          task_id: "job-complete-edit-1",
+          status: "queued",
+        });
       }
       throw new Error(`unexpected request: ${url}`);
     });
@@ -1773,6 +1777,7 @@ describe("coastal chat workspace", () => {
       section: "6.2 정책 제언",
       instruction: "정책 제언 부분을 더 짧게 수정해줘",
     }));
+    expect(await screen.findByText("보고서 수정 작업을 큐에 등록했습니다.")).toBeInTheDocument();
     expect(await screen.findByText("수정된 정책 제언")).toBeInTheDocument();
   });
 

@@ -73,6 +73,35 @@ def test_report_queue_uses_report_id_as_rq_job_id():
     assert "postgresql://" not in repr(calls[0])
 
 
+def test_report_queue_enqueues_report_revision_as_a_distinct_task():
+    from coastal_web.report_queue import ReportQueue
+
+    calls = []
+
+    class FakeQueue:
+        def enqueue(self, function, *args, **kwargs):
+            calls.append((function, args, kwargs))
+            return type("Job", (), {"id": kwargs["job_id"]})()
+
+    queue = ReportQueue(queue=FakeQueue())
+
+    queued = queue.enqueue_edit(
+        "job-1",
+        "revision",
+        {"section": "정책 제언", "instruction": "간결하게 수정해줘"},
+    )
+
+    assert queued["job_id"] == "job-1"
+    assert queued["status"] == "queued"
+    assert queued["task_id"].startswith("job-1-edit-")
+    assert calls[0][1] == (
+        "job-1",
+        "revision",
+        {"section": "정책 제언", "instruction": "간결하게 수정해줘"},
+    )
+    assert calls[0][2]["job_id"] == queued["task_id"]
+
+
 def test_report_dispatcher_persists_before_enqueueing():
     from coastal_web.report_queue import ReportDispatcher
 
@@ -278,3 +307,99 @@ def test_report_dispatcher_persists_api_side_report_edits():
 
     restored = jobs.get(user["id"], "job-1")
     assert restored["result"]["revision_count"] == 1
+
+
+def test_report_dispatcher_queues_edit_without_losing_completed_result():
+    from coastal_web.report_queue import ReportDispatcher
+
+    jobs, user = _repository()
+    jobs.create(user["id"], "job-1", region=None, options={}, materials=[])
+    jobs.update(
+        "job-1",
+        status="completed",
+        stage="convert",
+        progress=7,
+        result={"report_md_path": "/artifacts/report.md"},
+        errors=[],
+    )
+
+    class FakeQueue:
+        def enqueue_edit(self, job_id, operation, payload):
+            assert operation == "revision"
+            assert payload["section"] == "정책 제언"
+            return {
+                "job_id": job_id,
+                "task_id": f"{job_id}-edit-1",
+                "status": "queued",
+            }
+
+    dispatcher = ReportDispatcher(jobs, FakeQueue())
+
+    queued = dispatcher.submit_edit(
+        user["id"],
+        "job-1",
+        "revision",
+        {"section": "정책 제언", "instruction": "간결하게 수정해줘"},
+    )
+
+    assert queued["status"] == "queued"
+    saved = jobs.get(user["id"], "job-1")
+    assert saved["status"] == "queued"
+    assert saved["stage"] == "revision"
+    assert saved["result"]["report_md_path"] == "/artifacts/report.md"
+
+
+def test_report_worker_applies_queued_edit_and_persists_completion(tmp_path):
+    from coastal_web.report_queue import ReportWorker
+
+    jobs, user = _repository()
+    jobs.create(user["id"], "job-1", region=None, options={}, materials=[])
+    jobs.update(
+        "job-1",
+        status="queued",
+        stage="revision",
+        progress=7,
+        result={"report_md_path": "/artifacts/report.md"},
+        errors=[],
+    )
+
+    class EditingManager:
+        def __init__(self, *, on_update, **_options):
+            self.on_update = on_update
+
+        def restore(self, saved, *, materials):
+            assert saved["job_id"] == "job-1"
+            assert materials == []
+
+        def run_edit(self, job_id, operation, payload):
+            assert operation == "revision"
+            assert payload["instruction"] == "간결하게 수정해줘"
+            self.on_update({
+                "job_id": job_id,
+                "status": "completed",
+                "stage": "revision",
+                "progress": 7,
+                "result": {
+                    "report_md_path": "/artifacts/report_v2.md",
+                    "revision_count": 1,
+                },
+                "errors": [],
+            })
+            return {"revision": 1}
+
+    worker = ReportWorker(
+        jobs,
+        output_root=tmp_path / "jobs",
+        spatial_export_root=tmp_path / "maps",
+        manager_factory=EditingManager,
+    )
+
+    worker.run_edit(
+        "job-1",
+        "revision",
+        {"section": "정책 제언", "instruction": "간결하게 수정해줘"},
+    )
+
+    saved = jobs.get(user["id"], "job-1")
+    assert saved["status"] == "completed"
+    assert saved["result"]["revision_count"] == 1

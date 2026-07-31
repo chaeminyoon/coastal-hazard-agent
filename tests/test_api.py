@@ -1562,6 +1562,67 @@ def test_report_content_endpoint_saves_direct_markdown_edit():
     assert response.json()["markdown"] == "# 보고서\n\n웹에서 직접 수정한 본문"
 
 
+def test_report_revision_endpoint_queues_edit_when_dispatcher_is_available():
+    from coastal_web.auth import AuthService
+    from coastal_web.database import create_database_engine, metadata
+
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    auth = AuthService(engine, secret_key="test-secret")
+    user = auth.create_user("revision-user", "revision-password")
+
+    class EditDispatcher:
+        def get(self, user_id, job_id):
+            if user_id != user["id"] or job_id != "job-complete":
+                return None
+            return {
+                "job_id": job_id,
+                "user_id": user_id,
+                "status": "completed",
+                "stage": "convert",
+                "progress": 7,
+                "options": {},
+                "result": {},
+                "errors": [],
+            }
+
+        def materials(self, _job_id):
+            return []
+
+        def submit_edit(self, user_id, job_id, operation, payload):
+            assert user_id == user["id"]
+            assert job_id == "job-complete"
+            assert operation == "revision"
+            assert payload == {
+                "section": "정책 제언",
+                "instruction": "간결하게 수정해줘",
+            }
+            return {
+                "job_id": job_id,
+                "task_id": "job-complete-edit-1",
+                "status": "queued",
+            }
+
+    client = _client(auth_service=auth, report_dispatcher=EditDispatcher())
+    login = client.post(
+        "/api/auth/login",
+        json={"username": "revision-user", "password": "revision-password"},
+    )
+
+    response = client.post(
+        "/api/reports/job-complete/revisions",
+        json={"section": "정책 제언", "instruction": "간결하게 수정해줘"},
+        headers={"X-CSRF-Token": login.json()["csrf_token"]},
+    )
+
+    assert response.status_code == 202
+    assert response.json() == {
+        "job_id": "job-complete",
+        "task_id": "job-complete-edit-1",
+        "status": "queued",
+    }
+
+
 def test_report_provenance_endpoints_return_sentence_evidence():
     client = _client()
 

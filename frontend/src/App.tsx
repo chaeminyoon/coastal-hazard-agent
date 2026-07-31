@@ -796,6 +796,17 @@ function App() {
     }]);
     try {
       const revision = await api.revise(reportMessage.report.job_id, { section, instruction });
+      if (!("revision" in revision)) {
+        const report = await refreshReport(reportMessage.report.job_id, reportMessage.id);
+        if (["queued", "running"].includes(report.status)) {
+          subscribeReport(report.job_id, reportMessage.id);
+        }
+        patchMessage(id, {
+          kind: "text",
+          text: "보고서 수정 작업을 큐에 등록했습니다.",
+        });
+        return;
+      }
       const report = await api.report(reportMessage.report.job_id);
       const preview = (await api.preview(reportMessage.report.job_id)).markdown;
       const provenance = await api.provenance(reportMessage.report.job_id).catch(() => []);
@@ -815,7 +826,14 @@ function App() {
   const saveDirectReport = async (reportMessage: ChatMessage, markdown: string) => {
     if (!reportMessage.report) return;
     const jobId = reportMessage.report.job_id;
-    await api.saveReportContent(jobId, markdown);
+    const saved = await api.saveReportContent(jobId, markdown);
+    if (!("revision" in saved)) {
+      const report = await refreshReport(jobId, reportMessage.id);
+      if (["queued", "running"].includes(report.status)) {
+        subscribeReport(jobId, reportMessage.id);
+      }
+      return;
+    }
     const [report, previewResult, provenance] = await Promise.all([
       api.report(jobId),
       api.preview(jobId),
