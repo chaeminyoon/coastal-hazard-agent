@@ -516,6 +516,82 @@ class SpatialService:
             },
         }
 
+    def compare_selections(
+        self,
+        region: str,
+        geometry_a: dict,
+        geometry_b: dict,
+        grades: list[str] | None = None,
+        metric: str = "overall",
+    ) -> dict:
+        area_a = self.analyze_selection(region, geometry_a, grades, metric)
+        area_b = self.analyze_selection(region, geometry_b, grades, metric)
+        average_a = area_a["stats"].get("average_grade")
+        average_b = area_b["stats"].get("average_grade")
+        average_difference = (
+            round(float(average_b) - float(average_a), 2)
+            if average_a is not None and average_b is not None
+            else None
+        )
+        high_risk_difference = round(
+            float(area_b["stats"].get("high_risk_pct", 0))
+            - float(area_a["stats"].get("high_risk_pct", 0)),
+            1,
+        )
+        if high_risk_difference > 0:
+            summary = (
+                f"B 영역의 고위험 비율이 A 영역보다 "
+                f"{high_risk_difference:.1f}%p 높습니다."
+            )
+        elif high_risk_difference < 0:
+            summary = (
+                f"A 영역의 고위험 비율이 B 영역보다 "
+                f"{abs(high_risk_difference):.1f}%p 높습니다."
+            )
+        else:
+            summary = "A 영역과 B 영역의 고위험 비율이 같습니다."
+        return {
+            "region": region,
+            "metric": area_a["metric"],
+            "grades": grades or [],
+            "area_a": area_a,
+            "area_b": area_b,
+            "difference": {
+                "average_grade": average_difference,
+                "high_risk_pct_point": high_risk_difference,
+            },
+            "summary": summary,
+            "report_material": {
+                "question": "사용자 선택 영역 A/B 비교",
+                "answer": summary,
+                "region": region,
+                "grounded": True,
+                "queries": [
+                    "GPKG ST_Intersects: 사용자 선택 영역 A",
+                    "GPKG ST_Intersects: 사용자 선택 영역 B",
+                ],
+                "results": [{
+                    "columns": ["구분", "격자 수", "평균 등급", "4·5등급 비율", "단위"],
+                    "rows": [
+                        [
+                            "A",
+                            area_a["stats"]["selected_count"],
+                            average_a,
+                            area_a["stats"]["high_risk_pct"],
+                            "개·등급·%",
+                        ],
+                        [
+                            "B",
+                            area_b["stats"]["selected_count"],
+                            average_b,
+                            area_b["stats"]["high_risk_pct"],
+                            "개·등급·%",
+                        ],
+                    ],
+                }],
+            },
+        }
+
     def export_map(
         self,
         region: str,

@@ -685,6 +685,93 @@ describe("coastal chat workspace", () => {
     expect(await screen.findByText("작성 중")).toBeInTheDocument();
   });
 
+  it("asks for confirmation before a natural-language report request", async () => {
+    let reportRequests = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        reportRequests += 1;
+        return response({ job_id: "job-confirmed", status: "queued" });
+      }
+      if (url === "/api/reports/job-confirmed") return response({
+        job_id: "job-confirmed", status: "queued", stage: null, progress: 0,
+        result: {}, errors: [],
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const composer = screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(composer, { target: { value: "지금까지 내용을 보고서로 만들어줘" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+
+    expect(await screen.findByRole("dialog", { name: "보고서 작성 설정" })).toBeInTheDocument();
+    expect(screen.getByText("보고서를 생성할까요?")).toBeInTheDocument();
+    expect(reportRequests).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "보고서 생성" }));
+    await waitFor(() => expect(reportRequests).toBe(1));
+  });
+
+  it("reviews report materials and applies generation options", async () => {
+    let reportPayload: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/queries") return response({
+        question: "5등급 격자는 몇 개인가?",
+        region: "부산광역시 수영구",
+        answer: "5등급 격자는 13개입니다.",
+        queries: ["SELECT 13 AS count"],
+        results: [{ columns: ["격자수"], rows: [[13]] }],
+        grounded: true,
+      });
+      if (url === "/api/reports" && init?.method === "POST") {
+        reportPayload = JSON.parse(String(init.body));
+        return response({ job_id: "job-options", status: "queued" });
+      }
+      if (url === "/api/reports/job-options") return response({
+        job_id: "job-options", status: "queued", stage: null, progress: 0,
+        result: {}, errors: [],
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    render(<App />);
+
+    await screen.findAllByText("부산광역시 수영구");
+    const composer = screen.getByPlaceholderText("연안 데이터에 대해 질문하거나 명령어를 입력하세요");
+    fireEvent.change(composer, { target: { value: "5등급 격자는 몇 개인가?" } });
+    fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "보고서에 추가" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "보고서 자료 바구니 열기" }));
+    const dialog = await screen.findByRole("dialog", { name: "보고서 작성 설정" });
+    expect(within(dialog).getByText("5등급 격자는 몇 개인가?")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByLabelText("HWPX 생성"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "보고서 생성" }));
+
+    await waitFor(() => expect(reportPayload).not.toBeNull());
+    expect(reportPayload).toEqual(expect.objectContaining({
+      use_llm: true,
+      use_judge: true,
+      make_hwpx: false,
+      materials: [expect.objectContaining({
+        question: "5등급 격자는 몇 개인가?",
+        queries: ["SELECT 13 AS count"],
+      })],
+    }));
+  });
+
   it("does not force the chat scroll position when a report stage is refreshed", async () => {
     const scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
     let stageCompleted: (() => void) | undefined;
@@ -1108,17 +1195,24 @@ describe("coastal chat workspace", () => {
   });
 
   it("selects a region mentioned in a natural report request", async () => {
-    const fetchMock = vi.fn()
-      .mockImplementationOnce(() => response(regions))
-      .mockImplementationOnce(() => response({ job_id: "job-2", status: "queued" }))
-      .mockImplementationOnce(() => response({
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports" && init?.method === "POST") {
+        return response({ job_id: "job-2", status: "queued" });
+      }
+      if (url === "/api/reports/job-2") return response({
         job_id: "job-2",
         status: "queued",
         stage: null,
         progress: 0,
         result: {},
         errors: [],
-      }));
+      });
+      if (url.startsWith("/api/conversations/") && init?.method === "PUT") {
+        return response({ id: "session-2" });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("EventSource", class {
       addEventListener() {}
@@ -1132,6 +1226,7 @@ describe("coastal chat workspace", () => {
       { target: { value: "해운대구 보고서 작성해줘" } },
     );
     fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "보고서 생성" }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/reports",

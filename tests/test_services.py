@@ -10,6 +10,7 @@ sys.path.insert(0, str(WEB_ROOT / "backend"))
 from coastal_web.services import (  # noqa: E402
     QueryService,
     ReportManager,
+    SpatialService,
     _SelectionScopedEngine,
 )
 
@@ -422,6 +423,42 @@ def test_query_service_compares_regions_with_the_same_duckdb_metrics():
     assert len(result["queries"]) == 2
     assert "수영구" in result["queries"][0]
     assert "해운대구" in result["queries"][0]
+
+
+def test_spatial_service_compares_two_user_areas_with_same_metric():
+    class ComparisonSpatialService(SpatialService):
+        def analyze_selection(self, region, geometry, grades=None, metric="overall"):
+            selected_count = 10 if geometry["id"] == "A" else 20
+            high_risk_count = 4 if geometry["id"] == "A" else 12
+            return {
+                "selection_id": geometry["id"],
+                "region": region,
+                "metric": {"id": metric, "label": "종합 위험"},
+                "grades": grades or [],
+                "geometry": geometry,
+                "stats": {
+                    "selected_count": selected_count,
+                    "average_grade": 3.2 if geometry["id"] == "A" else 4.1,
+                    "high_risk_count": high_risk_count,
+                    "high_risk_pct": high_risk_count * 100 / selected_count,
+                },
+            }
+
+    service = ComparisonSpatialService(gpkg_path="unused.gpkg", layer="grid")
+
+    result = service.compare_selections(
+        "부산광역시 수영구",
+        {"id": "A"},
+        {"id": "B"},
+        ["4", "5"],
+        "overall",
+    )
+
+    assert result["area_a"]["stats"]["selected_count"] == 10
+    assert result["area_b"]["stats"]["selected_count"] == 20
+    assert result["difference"]["average_grade"] == 0.9
+    assert result["difference"]["high_risk_pct_point"] == 20.0
+    assert "B 영역" in result["summary"]
 
 
 class FakeGraph:

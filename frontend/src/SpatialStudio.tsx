@@ -32,6 +32,7 @@ import {
   SpatialMapExport,
   SpatialScenario,
   SpatialSelectionAnalysis,
+  SpatialSelectionComparison,
 } from "./api";
 import { downloadInBrowser } from "./download";
 
@@ -164,6 +165,8 @@ function SpatialStudio({
   const [drawing, setDrawing] = useState(false);
   const [selectionPoints, setSelectionPoints] = useState<SelectionPoint[]>([]);
   const [selection, setSelection] = useState<SpatialSelectionAnalysis | null>(null);
+  const [comparisonBase, setComparisonBase] = useState<SpatialSelectionAnalysis | null>(null);
+  const [selectionComparison, setSelectionComparison] = useState<SpatialSelectionComparison | null>(null);
   const [selectionLoading, setSelectionLoading] = useState(false);
   const [selectionError, setSelectionError] = useState("");
   const [scenarios, setScenarios] = useState<SpatialScenario[]>([]);
@@ -249,6 +252,8 @@ function SpatialStudio({
     setDrawing(false);
     setSelectionPoints([]);
     setSelection(null);
+    setComparisonBase(null);
+    setSelectionComparison(null);
     setSelectionError("");
   };
 
@@ -264,6 +269,35 @@ function SpatialStudio({
       setDrawing(false);
     } catch (reason) {
       setSelectionError(reason instanceof Error ? reason.message : "선택 영역 분석에 실패했습니다.");
+    } finally {
+      setSelectionLoading(false);
+    }
+  };
+
+  const saveComparisonBase = () => {
+    if (!selection) return;
+    setComparisonBase(selection);
+    setSelection(null);
+    setSelectionPoints([]);
+    setSelectionComparison(null);
+    setDrawing(true);
+  };
+
+  const compareAreas = async () => {
+    if (!region || !comparisonBase || !selection) return;
+    setSelectionLoading(true);
+    setSelectionError("");
+    try {
+      const compared = await api.compareSpatialSelections({
+        region,
+        metric: metricId,
+        grades,
+        geometry_a: comparisonBase.geometry,
+        geometry_b: selection.geometry,
+      });
+      setSelectionComparison(compared);
+    } catch (reason) {
+      setSelectionError(reason instanceof Error ? reason.message : "A/B 영역 비교에 실패했습니다.");
     } finally {
       setSelectionLoading(false);
     }
@@ -768,6 +802,10 @@ function SpatialStudio({
                 pathOptions={{ color: "#075fcb", weight: 3, fillColor: "#1683ed", fillOpacity: 0.12 }}
               />
               : <Polyline positions={selectionPoints} pathOptions={{ color: "#075fcb", weight: 3, dashArray: "7 6" }} />)}
+            {comparisonBase && <Polygon
+              positions={selectionPositions(comparisonBase.geometry)}
+              pathOptions={{ color: "#075fcb", weight: 3, fillColor: "#2f80ed", fillOpacity: .12 }}
+            />}
             {selection && <GeoJSON
               key={`selection-${selection.selection_id}`}
               data={selection.feature_collection as GeoJsonObject}
@@ -825,7 +863,31 @@ function SpatialStudio({
                 {selectionMaterialSelected ? <BookMarked size={13} /> : <BookmarkPlus size={13} />}
                 {selectionMaterialSelected ? "보고서 자료에 포함됨" : "보고서 자료에 추가"}
               </button>
+              {!comparisonBase ? <button type="button" onClick={saveComparisonBase}>
+                A 영역으로 저장
+              </button> : <button type="button" disabled={selectionLoading} onClick={compareAreas}>
+                {selectionLoading ? "비교 중" : "A/B 비교 실행"}
+              </button>}
             </div>
+          </div>}
+          {selectionComparison && <div className="selection-comparison-card">
+            <div>
+              <span>선택 영역 A/B 비교</span>
+              <button aria-label="A/B 영역 비교 닫기" onClick={() => setSelectionComparison(null)}><X size={13} /></button>
+            </div>
+            <strong>{selectionComparison.summary}</strong>
+            <dl>
+              <div><dt>A 영역</dt><dd>{selectionComparison.area_a.stats.selected_count.toLocaleString()}개 · {selectionComparison.area_a.stats.high_risk_pct}%</dd></div>
+              <div><dt>B 영역</dt><dd>{selectionComparison.area_b.stats.selected_count.toLocaleString()}개 · {selectionComparison.area_b.stats.high_risk_pct}%</dd></div>
+              <div><dt>고위험 격차</dt><dd>{selectionComparison.difference.high_risk_pct_point > 0 ? "+" : ""}{selectionComparison.difference.high_risk_pct_point}%p</dd></div>
+            </dl>
+            <button
+              type="button"
+              onClick={() => onAddReportMaterial({
+                source_id: `selection-compare:${selectionComparison.area_a.selection_id}:${selectionComparison.area_b.selection_id}`,
+                ...selectionComparison.report_material,
+              })}
+            ><BookmarkPlus size={13} /> 비교 결과를 보고서에 추가</button>
           </div>}
         </div>
 

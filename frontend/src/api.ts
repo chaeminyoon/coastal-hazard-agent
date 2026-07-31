@@ -314,6 +314,20 @@ export type SpatialSelectionAnalysis = {
   report_material: Omit<ReportMaterial, "source_id">;
 };
 
+export type SpatialSelectionComparison = {
+  region: string;
+  metric: Omit<SpatialGradeMetric, "grade_counts">;
+  grades: string[];
+  area_a: SpatialSelectionAnalysis;
+  area_b: SpatialSelectionAnalysis;
+  difference: {
+    average_grade: number | null;
+    high_risk_pct_point: number;
+  };
+  summary: string;
+  report_material: Omit<ReportMaterial, "source_id">;
+};
+
 export type SpatialScenario = {
   id: string;
   name: string;
@@ -566,6 +580,16 @@ export const api = {
     grades: string[];
     geometry: Polygon;
   }) => request<SpatialSelectionAnalysis>("/api/spatial/selections", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  }),
+  compareSpatialSelections: (payload: {
+    region: string;
+    metric: string;
+    grades: string[];
+    geometry_a: Polygon;
+    geometry_b: Polygon;
+  }) => request<SpatialSelectionComparison>("/api/spatial/selections/compare", {
     method: "POST",
     body: JSON.stringify(payload),
   }),

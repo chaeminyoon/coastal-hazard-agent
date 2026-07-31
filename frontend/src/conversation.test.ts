@@ -5,6 +5,7 @@ import {
   displayRegionName,
   displayRegionText,
   gradesFromPrompt,
+  isExplicitReportCommand,
   isReportRequest,
   resolveRegionFromPrompt,
   resolveRegionsFromPrompt,
@@ -62,6 +63,12 @@ describe("conversationTitle", () => {
 });
 
 describe("isReportRequest", () => {
+  it("distinguishes explicit slash commands from natural report requests", () => {
+    expect(isExplicitReportCommand("/보고서작성")).toBe(true);
+    expect(isExplicitReportCommand("/보고서 작성")).toBe(true);
+    expect(isExplicitReportCommand("보고서를 만들어줘")).toBe(false);
+  });
+
   it("recognizes the compact report command", () => {
     expect(isReportRequest("/보고서작성")).toBe(true);
   });

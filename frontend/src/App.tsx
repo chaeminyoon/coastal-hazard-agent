@@ -59,6 +59,7 @@ import {
   displayRegionName,
   displayRegionText,
   gradesFromPrompt,
+  isExplicitReportCommand,
   isRegionSelectionRequest,
   isReportRequest,
   isRevisionRequest,
@@ -248,6 +249,12 @@ const MCP_COLUMN_UNITS: Record<string, string> = {
   대피소: "명",
 };
 
+type ReportOptions = {
+  use_llm: boolean;
+  use_judge: boolean;
+  make_hwpx: boolean;
+};
+
 function mcpAxisLabel(column?: string) {
   if (!column) return undefined;
   const exactUnit = MCP_COLUMN_UNITS[column];
@@ -323,6 +330,13 @@ function App() {
     comparison_regions: [],
   });
   const [materials, setMaterials] = useState<ReportMaterial[]>([]);
+  const [reportSetupOpen, setReportSetupOpen] = useState(false);
+  const [reportSetupRegion, setReportSetupRegion] = useState<string | null>(null);
+  const [reportOptions, setReportOptions] = useState<ReportOptions>({
+    use_llm: true,
+    use_judge: true,
+    make_hwpx: true,
+  });
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<ConversationSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -654,7 +668,10 @@ function App() {
     subscribeReport(retried.job_id, message.id);
   };
 
-  const startReport = async (reportRegion: string | null) => {
+  const startReport = async (
+    reportRegion: string | null,
+    options: ReportOptions = reportOptions,
+  ) => {
     const id = messageId();
     setMessages((current) => [...current, {
       id,
@@ -666,9 +683,7 @@ function App() {
     try {
       const created = await api.createReport({
         region: reportRegion,
-        use_llm: true,
-        use_judge: true,
-        make_hwpx: true,
+        ...options,
         ...(materials.length ? { materials } : {}),
       });
       await refreshReport(created.job_id, id);
@@ -1021,7 +1036,12 @@ function App() {
         text: "수정할 섹션명을 찾지 못했습니다. 보고서의 장 제목을 포함해 요청해 주세요.",
       }]);
     } else if (isReportRequest(prompt)) {
-      await startReport(targetRegion);
+      if (isExplicitReportCommand(prompt)) {
+        await startReport(targetRegion);
+      } else {
+        setReportSetupRegion(targetRegion);
+        setReportSetupOpen(true);
+      }
     } else if (comparisonRequest && comparisonTargets.length >= 2) {
       await compareData(prompt, comparisonTargets);
     } else if (resolvedRegion && isRegionSelectionRequest(prompt)) {
@@ -1238,7 +1258,15 @@ function App() {
               <span><Radar size={12} /> 분석 메모리</span>
               {analysisContext.grades.length > 0 && <b>{analysisContext.grades.join("·")}등급</b>}
               {analysisContext.comparison_regions.map((name) => <b key={name}>비교 · {displayRegionName(name)}</b>)}
-              {materials.length > 0 && <b className="material-memory"><BookMarked size={11} /> 보고서 자료 {materials.length}</b>}
+              {materials.length > 0 && <button
+                type="button"
+                className="material-memory"
+                aria-label="보고서 자료 바구니 열기"
+                onClick={() => {
+                  setReportSetupRegion(region);
+                  setReportSetupOpen(true);
+                }}
+              ><BookMarked size={11} /> 보고서 자료 {materials.length}</button>}
             </div>}
             <form className="chat-composer" onSubmit={submit}>
               <textarea
@@ -1308,6 +1336,18 @@ function App() {
         onDelete={deleteConversation}
       />}
       {adminOpen && <AdminUserPanel onClose={() => setAdminOpen(false)} />}
+      {reportSetupOpen && <ReportSetupDialog
+        region={reportSetupRegion}
+        materials={materials}
+        options={reportOptions}
+        onMaterialsChange={setMaterials}
+        onOptionsChange={setReportOptions}
+        onClose={() => setReportSetupOpen(false)}
+        onGenerate={() => {
+          setReportSetupOpen(false);
+          startReport(reportSetupRegion, reportOptions);
+        }}
+      />}
       {authRequired && authUser && <LoginScreen reauth onAuthenticated={handleAuthenticated} />}
       {toast && <div className={`toast ${toast.tone}`} role="status" aria-live="polite">
         {toast.tone === "error" ? <CircleAlert size={17} /> : <Check size={17} />}
@@ -1316,6 +1356,115 @@ function App() {
       </div>}
     </div>
   );
+}
+
+function ReportSetupDialog({
+  region,
+  materials,
+  options,
+  onMaterialsChange,
+  onOptionsChange,
+  onClose,
+  onGenerate,
+}: {
+  region: string | null;
+  materials: ReportMaterial[];
+  options: ReportOptions;
+  onMaterialsChange: (materials: ReportMaterial[]) => void;
+  onOptionsChange: (options: ReportOptions) => void;
+  onClose: () => void;
+  onGenerate: () => void;
+}) {
+  useEffect(() => {
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
+
+  const move = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= materials.length) return;
+    const next = [...materials];
+    [next[index], next[target]] = [next[target], next[index]];
+    onMaterialsChange(next);
+  };
+  const toggleOption = (key: keyof ReportOptions) => {
+    onOptionsChange({ ...options, [key]: !options[key] });
+  };
+
+  return <div className="report-setup-overlay" onMouseDown={(event) => {
+    if (event.target === event.currentTarget) onClose();
+  }}>
+    <section
+      className="report-setup-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-label="보고서 작성 설정"
+    >
+      <header>
+        <div>
+          <small>REPORT COMPOSER</small>
+          <h2>보고서를 생성할까요?</h2>
+          <p>{region ? displayRegionName(region) : "전국"} · 자료 {materials.length}건</p>
+        </div>
+        <button type="button" aria-label="보고서 작성 설정 닫기" onClick={onClose}><X size={17} /></button>
+      </header>
+      <div className="report-setup-content">
+        <section className="report-material-basket" aria-label="보고서 자료 목록">
+          <div className="report-setup-section-title">
+            <strong>포함 자료</strong>
+            <span>{materials.length}/10</span>
+          </div>
+          {materials.length === 0
+            ? <p className="report-material-empty">별도로 담은 자료가 없습니다. 지역 전체 분석을 기준으로 작성합니다.</p>
+            : materials.map((material, index) => <article key={material.source_id}>
+              <span>{String(index + 1).padStart(2, "0")}</span>
+              <div><strong>{material.question}</strong><p>{material.answer}</p></div>
+              <div className="report-material-actions">
+                <button
+                  type="button"
+                  aria-label={`${material.question} 위로 이동`}
+                  disabled={index === 0}
+                  onClick={() => move(index, -1)}
+                ><ArrowUp size={14} /></button>
+                <button
+                  type="button"
+                  aria-label={`${material.question} 아래로 이동`}
+                  disabled={index === materials.length - 1}
+                  onClick={() => move(index, 1)}
+                ><ChevronDown size={14} /></button>
+                <button
+                  type="button"
+                  aria-label={`${material.question} 삭제`}
+                  onClick={() => onMaterialsChange(materials.filter((_, itemIndex) => itemIndex !== index))}
+                ><X size={14} /></button>
+              </div>
+            </article>)}
+        </section>
+        <fieldset className="report-options">
+          <legend>작성 옵션</legend>
+          <label>
+            <input type="checkbox" checked={options.use_llm} onChange={() => toggleOption("use_llm")} />
+            <span><strong>LLM 서술</strong><small>조회된 수치를 자연스러운 설명문으로 구성</small></span>
+          </label>
+          <label>
+            <input type="checkbox" checked={options.use_judge} onChange={() => toggleOption("use_judge")} />
+            <span><strong>수치 검증</strong><small>서술의 수치를 실제 분석 결과와 대조</small></span>
+          </label>
+          <label>
+            <input aria-label="HWPX 생성" type="checkbox" checked={options.make_hwpx} onChange={() => toggleOption("make_hwpx")} />
+            <span><strong>HWPX 생성</strong><small>Markdown과 함께 한글 문서 생성</small></span>
+          </label>
+        </fieldset>
+      </div>
+      <footer>
+        <button type="button" onClick={onClose}>취소</button>
+        <button type="button" className="primary" onClick={onGenerate}>보고서 생성</button>
+      </footer>
+    </section>
+  </div>;
 }
 
 function LoginScreen({

@@ -154,6 +154,17 @@ class SpatialSelectionRequest(BaseModel):
     geometry: dict[str, Any]
 
 
+class SpatialSelectionComparisonRequest(BaseModel):
+    region: str = Field(min_length=2, max_length=100)
+    metric: str = Field(default="overall", min_length=1, max_length=50)
+    grades: list[Literal["1", "2", "3", "4", "5"]] = Field(
+        default_factory=list,
+        max_length=5,
+    )
+    geometry_a: dict[str, Any]
+    geometry_b: dict[str, Any]
+
+
 class SpatialScenarioRequest(SpatialSelectionRequest):
     name: str = Field(min_length=2, max_length=120)
 
@@ -854,6 +865,19 @@ def create_app(
     @app.post("/api/spatial/selections")
     def spatial_selection(request: SpatialSelectionRequest):
         return analyze_spatial_selection(request)
+
+    @app.post("/api/spatial/selections/compare")
+    def spatial_selection_comparison(request: SpatialSelectionComparisonRequest):
+        try:
+            return app.state.spatial_service.compare_selections(
+                request.region,
+                request.geometry_a,
+                request.geometry_b,
+                request.grades,
+                request.metric,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
 
     @app.get("/api/spatial/scenarios")
     def spatial_scenarios(request: Request, limit: int = Query(default=100, ge=1, le=200)):

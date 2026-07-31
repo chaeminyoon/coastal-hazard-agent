@@ -47,6 +47,24 @@ def test_query_stream_emits_status_then_grounded_result():
     assert events[-1]["data"]["answer"].startswith("남천2동")
 
 
+def test_spatial_selection_comparison_endpoint_returns_a_b_difference():
+    response = _client().post(
+        "/api/spatial/selections/compare",
+        json={
+            "region": "부산광역시 수영구",
+            "metric": "overall",
+            "grades": ["4", "5"],
+            "geometry_a": {"type": "Polygon", "coordinates": []},
+            "geometry_b": {"type": "Polygon", "coordinates": []},
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["area_a"]["stats"]["selected_count"] == 2
+    assert response.json()["area_b"]["stats"]["selected_count"] == 3
+    assert response.json()["difference"]["high_risk_pct_point"] == 10.0
+
+
 class FakeQueryService:
     def regions(self):
         return [
@@ -208,6 +226,24 @@ class FakeSpatialService:
                 "queries": ["GPKG ST_Intersects"],
                 "results": [{"columns": ["지표", "값", "단위"], "rows": [["격자 수", 2, "개"]]}],
             },
+        }
+
+    def compare_selections(
+        self,
+        region,
+        geometry_a,
+        geometry_b,
+        grades=None,
+        metric="overall",
+    ):
+        return {
+            "region": region,
+            "metric": {"id": metric, "label": "종합 위험"},
+            "grades": grades or [],
+            "area_a": {"geometry": geometry_a, "stats": {"selected_count": 2}},
+            "area_b": {"geometry": geometry_b, "stats": {"selected_count": 3}},
+            "difference": {"average_grade": 0.5, "high_risk_pct_point": 10.0},
+            "summary": "B 영역의 고위험 비율이 A 영역보다 10.0%p 높습니다.",
         }
 
 
