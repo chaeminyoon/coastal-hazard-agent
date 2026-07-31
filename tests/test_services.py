@@ -100,6 +100,55 @@ def test_query_service_replaces_non_finite_result_values_with_null():
     }]
 
 
+def test_query_service_closes_duckdb_engines_for_each_public_operation():
+    engines = []
+
+    class ClosableEngine:
+        def __init__(self):
+            self.con = self
+            self.closed = False
+            engines.append(self)
+
+        def close(self):
+            self.closed = True
+
+        def run(self, sql, limit=200):
+            if "DISTINCT SD_NM" in sql:
+                return ["SD_NM", "SGG_NM"], [("부산광역시", "수영구")]
+            if "duckdb_columns()" in sql:
+                return ["column_name"], [
+                    ("ADM_NM",),
+                    ("FTR_IDN",),
+                    ("위험성지수_등급",),
+                ]
+            if "GROUP BY region_label, grade" in sql:
+                return ["region", "grade", "count", "pct"], [
+                    ("부산광역시 수영구", 5, 1, 100.0),
+                ]
+            if "high_risk_count" in sql:
+                return [
+                    "region", "grid_count", "avg_grade", "high_risk_count", "high_risk_pct",
+                ], [("부산광역시 수영구", 1, 5.0, 1, 100.0)]
+            return ["지역", "값"], [["민락동", 1]]
+
+    service = QueryService(
+        engine_factory=ClosableEngine,
+        ask_fn=lambda *_args, **_kwargs: {
+            "answer": "조회했습니다.",
+            "queries": ["SELECT ADM_NM AS 지역, 1 AS 값 FROM grid"],
+            "grounded": True,
+        },
+    )
+
+    service.regions()
+    service.mcp_dataset("부산광역시 수영구")
+    service.compare(["부산광역시 수영구"])
+    service.ask("조회해줘", region="부산광역시 수영구")
+
+    assert len(engines) == 4
+    assert all(engine.closed for engine in engines)
+
+
 def test_query_service_builds_mcp_dataset_from_region_grid_raw_values():
     class McpDatasetEngine:
         def __init__(self):

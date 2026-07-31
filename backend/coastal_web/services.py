@@ -590,6 +590,9 @@ class SpatialService:
             user_fonts / "PretendardGOV-Regular.otf",
             user_fonts / "Pretendard-Regular.otf",
             Path("C:/Windows/Fonts/malgun.ttf"),
+            Path("/usr/local/share/fonts/PretendardGOV-Regular.otf"),
+            Path("/usr/share/fonts/truetype/pretendard/PretendardGOV-Regular.otf"),
+            Path("/usr/share/fonts/truetype/nanum/NanumGothic.ttf"),
         ) if path.is_file()), None)
         font = FontProperties(fname=font_path) if font_path else FontProperties()
         colors = {"1": "#22a06b", "2": "#86b94c", "3": "#f3c84b", "4": "#f48a42", "5": "#df4054"}
@@ -805,6 +808,16 @@ class QueryService:
         self.engine_factory = engine_factory
         self.ask_fn = ask_fn
 
+    def _with_engine(self, operation):
+        engine = self.engine_factory()
+        try:
+            return operation(engine)
+        finally:
+            connection = getattr(engine, "con", engine)
+            close = getattr(connection, "close", None)
+            if callable(close):
+                close()
+
     @classmethod
     def _uses_relation(cls, queries: list[str], table_name: str) -> bool:
         expected = table_name.casefold()
@@ -839,7 +852,10 @@ class QueryService:
         return str(metric["label"] if metric else metric_id)
 
     def regions(self) -> list[dict]:
-        engine = self.engine_factory()
+        return self._with_engine(self._regions)
+
+    @staticmethod
+    def _regions(engine) -> list[dict]:
         _, rows = engine.run(
             """
             SELECT DISTINCT SD_NM, SGG_NM
@@ -862,7 +878,22 @@ class QueryService:
         focus_names: list[str] | None = None,
         limit: int = 2000,
     ) -> dict:
-        engine = self.engine_factory()
+        return self._with_engine(
+            lambda engine: self._mcp_dataset(
+                engine,
+                region,
+                focus_names=focus_names,
+                limit=limit,
+            )
+        )
+
+    def _mcp_dataset(
+        self,
+        engine,
+        region: str,
+        focus_names: list[str] | None = None,
+        limit: int = 2000,
+    ) -> dict:
         _, schema_rows = engine.run(
             """
             SELECT column_name
@@ -936,6 +967,9 @@ class QueryService:
         return " AND ".join(clauses)
 
     def compare(self, regions: list[str]) -> dict:
+        return self._with_engine(lambda engine: self._compare(engine, regions))
+
+    def _compare(self, engine, regions: list[str]) -> dict:
         scoped = " UNION ALL ".join(
             (
                 f"SELECT '{self._quote(region)}' AS region_label, "
@@ -970,7 +1004,6 @@ class QueryService:
             ORDER BY region_label, grade
         """.strip()
 
-        engine = self.engine_factory()
         summary_columns, summary_rows = engine.run(summary_sql)
         distribution_columns, distribution_rows = engine.run(distribution_sql)
         summary = [
@@ -1017,7 +1050,26 @@ class QueryService:
         history: list[dict] | None = None,
         analysis_context: dict | None = None,
     ) -> dict:
-        engine = self.engine_factory()
+        return self._with_engine(
+            lambda engine: self._ask(
+                engine,
+                question,
+                region=region,
+                scope=scope,
+                history=history,
+                analysis_context=analysis_context,
+            )
+        )
+
+    def _ask(
+        self,
+        engine,
+        question: str,
+        region: str | None = None,
+        scope: str = "selected_region",
+        history: list[dict] | None = None,
+        analysis_context: dict | None = None,
+    ) -> dict:
         selection = (analysis_context or {}).get("selection") or None
         selected_ftr_ids = list((analysis_context or {}).get("selected_ftr_ids") or [])
         query_engine = (

@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import uuid
 from math import sqrt
 from pathlib import Path
@@ -48,6 +49,7 @@ SAFE_ENVIRONMENT_KEYS = {
     "WINDIR",
 }
 SAFE_OWNER_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+READINESS_FAILURE_TTL_SECONDS = 30
 
 
 def _number(value: float) -> int | float:
@@ -281,6 +283,7 @@ class McpAnalysisService:
         self.output_root = Path(output_root or web_root / "outputs" / "mcp").resolve()
         self.runner = runner
         self._runtime_ready: bool | None = None
+        self._runtime_checked_at = 0.0
 
     def _run(self, command: list[str], timeout: int) -> subprocess.CompletedProcess:
         return self.runner(
@@ -304,7 +307,11 @@ class McpAnalysisService:
         except OSError:
             output_ready = False
 
-        if self._runtime_ready is None:
+        should_probe_runtime = self._runtime_ready is None or (
+            self._runtime_ready is False
+            and time.monotonic() - self._runtime_checked_at >= READINESS_FAILURE_TTL_SECONDS
+        )
+        if should_probe_runtime:
             try:
                 completed = self._run(
                     [
@@ -325,6 +332,7 @@ class McpAnalysisService:
                 json.JSONDecodeError,
             ):
                 self._runtime_ready = False
+            self._runtime_checked_at = time.monotonic()
         return {
             "mcp_output_root": output_ready,
             "mcp_runtime": self._runtime_ready,

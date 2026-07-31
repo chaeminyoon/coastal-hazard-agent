@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
 
 
 class ChatHistoryItem(BaseModel):
@@ -422,14 +423,22 @@ def create_app(
             return await call_next(request)
 
         token = request.cookies.get("coastal_session")
-        user = auth_service.authenticate(token) if token else None
+        user = (
+            await run_in_threadpool(auth_service.authenticate, token)
+            if token
+            else None
+        )
         if user is None:
             return JSONResponse({"detail": "로그인이 필요합니다."}, status_code=401)
         request.state.user = user
 
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             csrf_token = request.headers.get("X-CSRF-Token", "")
-            if not auth_service.validate_csrf(token, csrf_token):
+            if not await run_in_threadpool(
+                auth_service.validate_csrf,
+                token,
+                csrf_token,
+            ):
                 return JSONResponse(
                     {"detail": "CSRF 토큰이 올바르지 않습니다."},
                     status_code=403,
@@ -1133,7 +1142,11 @@ def create_app(
             async def queued_event_stream():
                 previous = None
                 while True:
-                    job = app.state.report_dispatcher.get(user_id, job_id)
+                    job = await run_in_threadpool(
+                        app.state.report_dispatcher.get,
+                        user_id,
+                        job_id,
+                    )
                     if job is None:
                         break
                     signature = (job["status"], job["stage"], job["progress"])
@@ -1148,7 +1161,7 @@ def create_app(
                         previous = signature
                     if job["status"] in {"completed", "failed", "cancelled"}:
                         break
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(1.0)
 
             return StreamingResponse(
                 queued_event_stream(),

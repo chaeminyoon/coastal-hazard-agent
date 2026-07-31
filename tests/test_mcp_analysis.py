@@ -423,3 +423,29 @@ def test_mcp_readiness_checks_runtime_once_without_forwarding_secrets(
     assert "--check" in command
     assert kwargs["env"]["MCP_FONT_FAMILY"] == "Pretendard GOV"
     assert "COASTAL_DATABASE_URL" not in kwargs["env"]
+
+
+def test_mcp_readiness_rechecks_a_cached_failure_after_ttl(tmp_path):
+    calls = 0
+
+    def runner(command, **kwargs):
+        nonlocal calls
+        calls += 1
+        ready = calls > 1
+        return subprocess.CompletedProcess(
+            command,
+            0 if ready else 1,
+            json.dumps({"ready": ready, "tools_available": 60 if ready else 0}),
+            "",
+        )
+
+    service = McpAnalysisService(
+        python_path=sys.executable,
+        output_root=tmp_path / "analyses",
+        runner=runner,
+    )
+
+    assert service.readiness_checks()["mcp_runtime"] is False
+    service._runtime_checked_at = 0
+    assert service.readiness_checks()["mcp_runtime"] is True
+    assert calls == 2
