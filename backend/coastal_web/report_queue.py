@@ -30,7 +30,7 @@ class ReportWorker:
         saved = self.jobs.get_any(job_id)
         if saved is None:
             raise KeyError(job_id)
-        if saved["status"] == "cancel_requested":
+        if saved["status"] in {"cancel_requested", "cancelled"}:
             self.jobs.update(
                 job_id,
                 status="cancelled",
@@ -49,11 +49,15 @@ class ReportWorker:
                 progress=update["progress"],
                 result=update["result"],
                 errors=update["errors"],
+                preserve_cancellation=True,
             )
 
         def should_cancel(_job_id: str) -> bool:
             current = self.jobs.get_any(job_id)
-            return current is not None and current["status"] == "cancel_requested"
+            return current is not None and current["status"] in {
+                "cancel_requested",
+                "cancelled",
+            }
 
         options = {
             **saved["options"],
@@ -174,20 +178,24 @@ class ReportDispatcher:
             progress=job["progress"],
             result=job["result"],
             errors=job["errors"],
+            preserve_cancellation=True,
         )
 
     def cancel(self, user_id: str, job_id: str) -> bool:
+        current = self.jobs.get(user_id, job_id)
+        if current is None or current["status"] not in {"queued", "running"}:
+            return False
         if not self.jobs.request_cancel(user_id, job_id):
             return False
-        if self.queue.cancel(job_id):
-            current = self.jobs.get(user_id, job_id)
+        if current["status"] == "queued" and self.queue.cancel(job_id):
+            latest = self.jobs.get(user_id, job_id)
             self.jobs.update(
                 job_id,
                 status="cancelled",
-                stage=current["stage"],
-                progress=current["progress"],
-                result=current["result"],
-                errors=current["errors"],
+                stage=latest["stage"],
+                progress=latest["progress"],
+                result=latest["result"],
+                errors=latest["errors"],
             )
         return True
 

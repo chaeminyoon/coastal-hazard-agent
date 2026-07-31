@@ -425,12 +425,18 @@ class ReportJobRepository:
         progress: int,
         result: dict,
         errors: list,
+        preserve_cancellation: bool = False,
     ) -> bool:
         now = _now()
+        condition = report_jobs.c.id == job_id
+        if preserve_cancellation and status not in {"cancel_requested", "cancelled"}:
+            condition = condition & report_jobs.c.status.not_in(
+                ["cancel_requested", "cancelled"]
+            )
         with self.engine.begin() as connection:
             updated = connection.execute(
                 update(report_jobs)
-                .where(report_jobs.c.id == job_id)
+                .where(condition)
                 .values(
                     status=status,
                     stage=stage,

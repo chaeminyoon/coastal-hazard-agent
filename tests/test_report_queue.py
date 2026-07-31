@@ -174,6 +174,92 @@ def test_report_dispatcher_cancels_and_retries_owner_job():
     assert jobs.get(user["id"], retried["job_id"])["status"] == "queued"
 
 
+def test_report_dispatcher_keeps_running_job_cancel_requested_until_worker_acknowledges():
+    from coastal_web.report_queue import ReportDispatcher
+
+    jobs, user = _repository()
+
+    class FakeQueue:
+        def cancel(self, _job_id):
+            return True
+
+    jobs.create(user["id"], "running-job", region=None, options={}, materials=[])
+    jobs.update(
+        "running-job",
+        status="running",
+        stage="visualize",
+        progress=3,
+        result={},
+        errors=[],
+    )
+    dispatcher = ReportDispatcher(jobs, FakeQueue())
+
+    assert dispatcher.cancel(user["id"], "running-job") is True
+    assert jobs.get(user["id"], "running-job")["status"] == "cancel_requested"
+
+
+def test_report_worker_does_not_lose_cancel_request_during_progress_persist(tmp_path):
+    from coastal_web.report_queue import ReportWorker
+
+    jobs, user = _repository()
+    jobs.create(user["id"], "race-job", region=None, options={}, materials=[])
+
+    class RacingManager:
+        def __init__(self, *, on_update, should_cancel, **_options):
+            self.on_update = on_update
+            self.should_cancel = should_cancel
+
+        def create(self, _options, owner_id=None, job_id=None):
+            return {"job_id": job_id, "status": "queued"}
+
+        def run(self, job_id):
+            self.on_update({
+                "job_id": job_id,
+                "status": "running",
+                "stage": None,
+                "progress": 0,
+                "result": {},
+                "errors": [],
+            })
+            assert jobs.request_cancel(user["id"], job_id) is True
+            self.on_update({
+                "job_id": job_id,
+                "status": "running",
+                "stage": "visualize",
+                "progress": 3,
+                "result": {},
+                "errors": [],
+            })
+            if self.should_cancel(job_id):
+                self.on_update({
+                    "job_id": job_id,
+                    "status": "cancelled",
+                    "stage": "visualize",
+                    "progress": 3,
+                    "result": {},
+                    "errors": [],
+                })
+                return
+            self.on_update({
+                "job_id": job_id,
+                "status": "completed",
+                "stage": "convert",
+                "progress": 7,
+                "result": {},
+                "errors": [],
+            })
+
+    worker = ReportWorker(
+        jobs,
+        output_root=tmp_path / "jobs",
+        spatial_export_root=tmp_path / "maps",
+        manager_factory=RacingManager,
+    )
+    worker.run("race-job")
+
+    assert jobs.get(user["id"], "race-job")["status"] == "cancelled"
+
+
 def test_report_dispatcher_persists_api_side_report_edits():
     from coastal_web.report_queue import ReportDispatcher
 
