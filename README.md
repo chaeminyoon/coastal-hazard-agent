@@ -8,11 +8,13 @@
 
 **Map selections become server-enforced SQL tables, and every report sentence traces back to raw geospatial records.**
 
-![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-service-009688?logo=fastapi&logoColor=white)
-![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111)
-[![CI](https://github.com/chaeminyoon/coastal-hazard-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/chaeminyoon/coastal-hazard-agent/actions/workflows/ci.yml)
-![Output](https://img.shields.io/badge/output-Markdown_%2B_HWPX-2563EB)
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
+  <img src="https://img.shields.io/badge/FastAPI-service-009688?logo=fastapi&logoColor=white" alt="FastAPI">
+  <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111" alt="React 19">
+  <a href="https://github.com/chaeminyoon/coastal-hazard-agent/actions/workflows/ci.yml"><img src="https://github.com/chaeminyoon/coastal-hazard-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/output-Markdown_%2B_HWPX-2563EB" alt="Markdown + HWPX">
+</p>
 
 [SQL Grounding](#1-every-number-comes-from-executed-sql) · [Scoped SQL](#2-map-selections-become-a-sql-table) · [Traceability](#3-104-sentence-to-evidence-links) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Validation](#validation)
 
@@ -20,13 +22,13 @@
 
 </div>
 
-> **Note on media:** All screenshots, GIFs, and the sample report PDF below are unedited captures from the live Korean production deployment (Suyeong-gu, Busan — 443 grid cells). English captions and annotations explain each step.
+> **Note on media:** Screenshots, GIFs, and the sample report PDF below are unedited captures from the live Korean production deployment (Suyeong-gu, Busan: 443 grid cells). English captions and annotations explain each workflow step.
 
-Coastal hazard analysis usually splits across disconnected tools—statistics tables, GIS grid layers, charts, and word processors. Extracting a high-risk zone on a map and moving those cells into a spreadsheet breaks provenance the moment numbers are copied into a report.
+Coastal hazard workflows typically split across disconnected tools: statistics tables, GIS grid layers, charting scripts, and word processors. Exporting a high-risk zone from a GIS map into a spreadsheet breaks data provenance the moment figures are copied into a report.
 
-This system unifies the workflow. Natural-language questions query read-only DuckDB and GeoPackage stores directly; polygons drawn on the map rebind the SQL target table for follow-up queries; and every generated report sentence links back to verified statistics, executed SQL, source GPKG columns, and map filters.
+This system keeps the analytical chain intact. Natural-language questions query read-only DuckDB and GeoPackage stores directly; polygons drawn on the map rebind the SQL target table for follow-up queries; and generated report sentences link back to verified statistics, executed SQL, source GPKG columns, and map filters.
 
-**The LLM writes prose; it never invents numbers.** Every figure in chat answers and generated reports comes from executed SQL results, and every draft sentence is deterministically checked against source records before assembly—sentences that fail verification are excluded.
+**The LLM drafts prose while executed SQL supplies every number.** Draft sentences are checked deterministically against source records before assembly, and any sentence that fails numerical verification is excluded.
 
 ## At a Glance
 
@@ -36,19 +38,19 @@ This system unifies the workflow. Natural-language questions query read-only Duc
 | **7,917** LOC backend · **6,258** LOC frontend | DuckDB + GeoPackage read-only analytics | **101** frontend tests + **178+** backend unit tests |
 | 2 FastAPI replicas · 8 RQ workers · Nginx gateway | Server-enforced `selected_grid` SQL scoping | Markdown · HWPX (Korean gov doc) · Map PNG |
 
-All captures and numbers below were recorded directly from the **2026-08-25 production server** for Suyeong-gu, Busan (443 grid cells), matching the [24-page original Korean report PDF](docs/assets/report-sample/coastal-hazard-report-sample.pdf).
+All captures and metrics below were recorded directly from the **2026-08-25 production server** for Suyeong-gu, Busan (443 grid cells), matching the [24-page original Korean report PDF](docs/assets/report-sample/coastal-hazard-report-sample.pdf).
 
 ---
 
 ## 1. Every Number Comes From Executed SQL
 
-When asked *"Which 5 districts (dong) in Suyeong-gu have the highest high-risk share?"*, the agent does not guess—it **asks to disambiguate the metric definition first**.
+When asked *"Which 5 districts (dong) in Suyeong-gu have the highest high-risk share?"*, the agent pauses to disambiguate the metric definition before running SQL.
 
 ![DuckDB data query and SQL evidence](docs/assets/demos/01-data-query.gif)
 
-<div align="center"><sub>Live execution — question → metric definition prompt → answer → raw result table → executed SQL</sub></div>
+<div align="center"><sub>Live execution: question → metric definition prompt → answer → raw result table → executed SQL</sub></div>
 
-"High-risk share" has two distinct denominators that flip the ranking: per-district total cells vs. share of all high-risk cells across the municipality. The server presents both formulas with explicit numerators, denominators, and units, and refuses to execute SQL until the user chooses.
+"High-risk share" has two distinct denominators that reverse the ranking: per-district total cells versus share of all high-risk cells across the municipality. The server presents both formulas with explicit numerators, denominators, and units, and waits for user selection before executing SQL.
 
 Result after choosing per-district share (`high_risk_ratio`):
 
@@ -60,15 +62,15 @@ Result after choosing per-district share (`high_risk_ratio`):
 | Namcheon 1-dong (`남천1동`) | 6 | 70 | 8.6 |
 | Gwangan 1-dong (`광안1동`) | 0 | 22 | 0 |
 
-Every response card preserves the summary, inline chart, raw result table, and executed SQL together.
+Each response card stores the summary, inline chart, raw result table, and executed SQL together.
 
 ## 2. Map Selections Become a SQL Table
 
-Drawing a polygon on the map does not merely filter UI layers—**it changes the SQL table targeted by subsequent queries**.
+Drawing a polygon on the map updates more than the UI layer: it changes the SQL relation queried by subsequent questions.
 
 ![Custom area selection analysis on the map](docs/assets/demos/09-selection-analysis.gif)
 
-<div align="center"><sub>Live execution — dragged polygon intersects 342 GPKG grid cells (mean grade 3.16; 55 cells in grades 4–5, 16.1%)</sub></div>
+<div align="center"><sub>Live execution: dragged polygon intersects 342 GPKG grid cells (mean grade 3.16; 55 cells in grades 4–5, 16.1%)</sub></div>
 
 Selected grid IDs are registered server-side as a scoped relation `selected_grid`. Subsequent chat queries read `selected_grid` instead of `grid`.
 
@@ -85,23 +87,25 @@ ORDER BY high_risk_cells DESC
 LIMIT 1
 ```
 
-<div align="center"><sub>Live execution — SQL generated and enforced for "Which district has the most high-risk cells in the selected area?"</sub></div>
+<div align="center"><sub>Live execution: SQL generated and enforced for "Which district has the most high-risk cells in the selected area?"</sub></div>
 
-Rather than trusting prompt instructions ("only look at the selection"), the backend inspects generated SQL and rejects out-of-scope table queries before execution.
+Rather than relying on prompt instructions ("only look at the selection"), the backend inspects generated SQL and rejects queries targeting out-of-scope tables before execution.
 
 ### Diagnosing Why the Selection Is High-Risk
 
-Beyond counting intersecting cells, the server compares factor-level means in the selection against the district-wide baseline to pinpoint risk drivers.
+Beyond counting intersecting cells, the server compares factor-level values inside the selection against the district-wide baseline to pinpoint risk drivers.
 
 <img src="docs/assets/selection-drivers.jpg" width="92%" alt="Selection driver attribution card comparing local and district averages">
 
-| Primary Driver | Selected Mean | District Mean | High-Risk Share Gap |
+| Primary Driver | Selected Mean | District Mean | Grade 4–5 Share Gap (Selection − District) |
 |---|---:|---:|---:|
 | Wave height (`파랑`, Hazard) | 3.9 m | 3.9 m | **+2.3%p** |
 | Flooded area (`침수면적`, Sensitivity) | 697.7 m² | 538.63 m² | **+1.5%p** |
 | Aquaculture (`양식장`, Exposure) | 924.51 m² | 911.84 m² | +0.3%p |
 
-In the same card, high-risk shares are decomposed across composite indices—Overall 16.1%, Hazard 10.2%, Exposure 87.1%, Sensitivity 90.9%, Adaptive Capacity 0%—immediately showing that this zone is driven by concentrated exposed assets and sensitivity rather than extreme external forcing.
+*Note: The first two columns report raw physical factor means (`m`, `m²`), whereas the gap column measures the difference in Grade 4–5 cell share (`selected_high_risk_pct - district_high_risk_pct`), capturing upper-tail risk concentration even when overall averages are similar.*
+
+In the same card, high-risk shares are decomposed across composite indices (Overall 16.1%, Hazard 10.2%, Exposure 87.1%, Sensitivity 90.9%, Adaptive Capacity 0%), showing that this zone is driven by concentrated exposed assets and sensitivity rather than extreme external forcing.
 
 ## 3. 104 Sentence-to-Evidence Links
 
@@ -113,13 +117,13 @@ ingest → analyze → visualize → narrate → verify → compose → convert
 
 ![7-stage report generation pipeline](docs/assets/demos/06-report-pipeline.gif)
 
-<div align="center"><sub>Live execution — Suyeong-gu report completed in <b>2m 06s</b> (05:42:13 → 05:44:19), including 20 DuckDB queries, GPKG spatial layers, and HWPX export</sub></div>
+<div align="center"><sub>Live execution: Suyeong-gu report completed in <b>2m 06s</b> (05:42:13 → 05:44:19), including 20 DuckDB queries, GPKG spatial layers, and HWPX export</sub></div>
 
 Clicking any underlined sentence in the generated report opens its provenance trail:
 
 <img src="docs/assets/sentence-evidence-map.jpg" width="96%" alt="Clicking a report sentence highlights matched statistics, GPKG fields, and map filter">
 
-<div align="center"><sub>Live execution — report sentence → matched stat key → GPKG field → map filter in one view</sub></div>
+<div align="center"><sub>Live execution: report sentence → matched stat key → GPKG field → map filter in one view</sub></div>
 
 Trace shown in the capture above:
 
@@ -132,7 +136,7 @@ Across this single report, **104 sentence-to-evidence links** were verified, end
 
 ![Report direct editing and sentence provenance](docs/assets/demos/07-report-evidence.gif)
 
-Users can edit Markdown directly or request section rewrites in chat; edits are re-verified against source stats and preserved as new versions (`_v2`, `_v3`), exportable as Markdown and HWPX (Korean government document format).
+Users can edit Markdown directly or request section rewrites in chat; edits are re-verified against source stats, saved as versioned files (`_v2`, `_v3`), and exported as Markdown or HWPX (Korean government document format).
 
 ## 4. Shared State Between Chat and Map
 
@@ -140,9 +144,9 @@ Switching risk indicators updates grid colors, legends, grade counts, and attrib
 
 ![Indicator switching and spatial grade filtering](docs/assets/demos/03-spatial-analysis.gif)
 
-<div align="center"><sub>Live execution — Overall Risk → Sensitivity → Sea-Level Rise (only <b>73 of 443</b> cells are assessed; unassessed cells stay explicitly labeled rather than coerced to grade 0)</sub></div>
+<div align="center"><sub>Live execution: Overall Risk → Sensitivity → Sea-Level Rise (only <b>73 of 443</b> cells are assessed; unassessed cells stay explicitly labeled rather than coerced to grade 0)</sub></div>
 
-Additional capabilities—region comparison, Esri satellite basemap switching, Shapefile annotation uploads, MCP chart recommendations, saved analysis scenarios, and map PNG export—are documented in [Feature Details](docs/FEATURES.md).
+Additional capabilities (region comparison, Esri satellite basemap switching, Shapefile annotation uploads, MCP chart recommendations, saved analysis scenarios, and map PNG export) are documented in [Feature Details](docs/FEATURES.md).
 
 ## Sample Generated Report
 
@@ -157,22 +161,18 @@ Additional capabilities—region comparison, Esri satellite basemap switching, S
 ```mermaid
 flowchart LR
     U[User] --> N[Nginx Gateway]
-    N --> A1[FastAPI 1]
-    N --> A2[FastAPI 2]
-    A1 --> Q[Query Service]
-    A2 --> S[Spatial Service]
+    N --> API[FastAPI Replicas x2]
+    API --> Q[Query Service]
+    API --> S[Spatial Service]
     Q --> D[(DuckDB)]
     S --> G[(GeoPackage)]
     S --> SG[selected_grid]
     SG --> Q
-    A1 --> P[(PostgreSQL)]
-    A2 --> P
-    A1 --> R[(Redis / RQ)]
-    A2 --> R
+    API --> P[(PostgreSQL)]
+    API --> R[(Redis / RQ)]
     R --> W[Report Workers x8]
     W --> L[LangGraph Pipeline]
-    A1 --> M[Data-Analyze-MCP]
-    A2 --> M
+    API --> M[Data-Analyze-MCP]
     D --> UI[React UI]
     G --> UI
     L --> O[Markdown / HWPX]
@@ -181,7 +181,7 @@ flowchart LR
     C --> UI
 ```
 
-Raw DuckDB and GeoPackage files are accessed strictly read-only. Accounts, sessions, conversations, and analysis history live in PostgreSQL; background report jobs run on Redis/RQ; outputs reside on shared storage.
+Two stateless FastAPI replicas sit behind Nginx and share the same query, spatial, and reporting services. Raw DuckDB and GeoPackage files are accessed strictly read-only. Accounts, sessions, conversations, and analysis history live in PostgreSQL; background report jobs run on Redis/RQ; outputs reside on shared storage.
 
 | Component | Role |
 |---|---|
@@ -198,7 +198,7 @@ Raw DuckDB and GeoPackage files are accessed strictly read-only. Accounts, sessi
 ### Prerequisites
 
 - Docker Engine & Docker Compose
-- A separately provisioned `Coastal-Assessment-Agent` analysis package (DuckDB/Parquet caches, GeoPackage grids, and reporting engine — excluded from this public repository for data-governance and size reasons)
+- A separately provisioned `Coastal-Assessment-Agent` analysis package (DuckDB/Parquet caches, GeoPackage grids, and reporting engine, excluded from this public repository for data-governance and size reasons)
 
 ```bash
 git clone https://github.com/chaeminyoon/coastal-hazard-agent.git
@@ -259,8 +259,8 @@ scripts/               MCP setup, session cleanup, and backup/restore utilities
 
 ## Related Projects & Documentation
 
-- `Analyze-Report-Agent` *(private reporting engine)* — Core DuckDB/GPKG statistical verification and Markdown/HWPX pipeline
-- [Data-Analyze-MCP](https://github.com/chaeminyoon/Data-Analyze-MCP) — Natural-language data analysis and accessibility-validated visualization MCP server
+- `Analyze-Report-Agent` *(private reporting engine)*: Core DuckDB/GPKG statistical verification and Markdown/HWPX pipeline
+- [Data-Analyze-MCP](https://github.com/chaeminyoon/Data-Analyze-MCP): Natural-language data analysis and accessibility-validated visualization MCP server
 - [Feature Details (English)](docs/FEATURES.md) · [기능 구현 상세 (한국어)](docs/FEATURES.ko.md)
 - [Sample Report PDF](docs/assets/report-sample/coastal-hazard-report-sample.pdf)
 
