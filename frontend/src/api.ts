@@ -1,6 +1,10 @@
 import type { FeatureCollection, Polygon } from "geojson";
 
 export type Region = { name: string; districts: string[] };
+export type HealthReadyStatus = {
+  status?: string;
+  checks?: Record<string, boolean>;
+};
 export type AuthUser = { id: string; username: string; role: "admin" | "user" };
 export type AdminUser = AuthUser & { is_active: boolean; created_at: string };
 export type UserSession = {
@@ -602,6 +606,15 @@ export const api = {
       body: JSON.stringify({ new_password }),
     }),
   regions: () => request<Region[]>("/api/regions"),
+  healthReady: async (): Promise<HealthReadyStatus | null> => {
+    try {
+      const res = await fetch("/health/ready", { credentials: "same-origin" });
+      if (!res || typeof res.json !== "function") return null;
+      return (await res.json()) as HealthReadyStatus;
+    } catch {
+      return null;
+    }
+  },
   metricDefinitions: () => request<MetricDefinition[]>("/api/metrics/definitions"),
   resolveMetric: (question: string) => request<MetricResolution>("/api/metrics/resolve", {
     method: "POST",

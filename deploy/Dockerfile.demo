@@ -1,0 +1,47 @@
+FROM node:24-bookworm-slim AS frontend-build
+
+WORKDIR /build/frontend
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM python:3.12-slim-bookworm AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app/backend \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    COASTAL_DEMO_MODE=1 \
+    COASTAL_ARTIFACT_ROOT=/tmp/coastal-artifacts \
+    PORT=7860
+
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y fontconfig fonts-noto-cjk libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 coastal
+
+RUN mkdir -p /usr/local/share/fonts/truetype/pretendard-gov \
+    && python -c "from urllib.request import urlretrieve; urlretrieve('https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/packages/pretendard-gov/dist/public/static/PretendardGOV-Regular.otf', '/usr/local/share/fonts/truetype/pretendard-gov/PretendardGOV-Regular.otf')" \
+    && echo "3a3f8ee05092d07b25c4c0b4801f78dbac8d1f9362e4610b97033d4128e48310  /usr/local/share/fonts/truetype/pretendard-gov/PretendardGOV-Regular.otf" | sha256sum -c - \
+    && python -c "from urllib.request import urlretrieve; urlretrieve('https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/packages/pretendard-gov/dist/public/static/PretendardGOV-Bold.otf', '/usr/local/share/fonts/truetype/pretendard-gov/PretendardGOV-Bold.otf')" \
+    && echo "deeff873beb2e32ccb3378d08f5d37687e0367df092e0be748f586634cfa4495  /usr/local/share/fonts/truetype/pretendard-gov/PretendardGOV-Bold.otf" | sha256sum -c - \
+    && fc-cache -f
+
+WORKDIR /app
+COPY requirements.service.txt ./
+RUN python -m pip install --no-cache-dir -r requirements.service.txt
+
+COPY backend/ ./backend/
+COPY scripts/run_demo.py ./scripts/run_demo.py
+COPY --from=frontend-build /build/frontend/dist/ ./frontend/dist/
+
+RUN mkdir -p /tmp/coastal-artifacts /tmp/matplotlib \
+    && chown -R coastal:coastal /tmp/coastal-artifacts /tmp/matplotlib
+
+USER coastal
+
+RUN PYTHONPATH=/app/backend python scripts/run_demo.py --generate-only
+
+EXPOSE 7860
+CMD ["sh", "-c", "python -m uvicorn coastal_web.main:app --host 0.0.0.0 --port ${PORT:-7860} --proxy-headers --forwarded-allow-ips=*"]

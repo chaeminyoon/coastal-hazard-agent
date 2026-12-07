@@ -4,7 +4,6 @@ WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
-COPY ci\(white\).png /build/ci\(white\).png
 RUN npm run build
 
 FROM node:24-bookworm-slim AS node-runtime

@@ -197,18 +197,33 @@ Two stateless FastAPI replicas sit behind Nginx and share the same query, spatia
 
 ### Try Locally in 1 Minute (Synthetic Demo Mode)
 
-The private `Coastal-Assessment-Agent` core dataset is excluded from this repository, so you can boot the API locally against a deterministic 72-cell synthetic GeoPackage + Parquet grid (`COASTAL_DEMO_MODE=1`):
+The private `Coastal-Assessment-Agent` core dataset is excluded from this repository, so you can build the React UI and boot the full stack locally against a deterministic 72-cell synthetic GeoPackage + Parquet grid (`COASTAL_DEMO_MODE=1`):
 
 ```bash
+cd frontend && npm ci && npm run build && cd ..
 pip install -r requirements.service.txt
 python scripts/run_demo.py
 ```
 
-Or run Uvicorn directly:
+Or run Uvicorn directly (or build/run the single-container demo image):
 
 ```bash
 COASTAL_DEMO_MODE=1 uvicorn coastal_web.main:app --app-dir backend --reload
+
+# Single-container Docker demo (UI + API on port 7860)
+docker build -f deploy/Dockerfile.demo -t coastal-hazard-demo .
+docker run --rm -p 7860:7860 coastal-hazard-demo
 ```
+
+#### 1-Step Hugging Face Spaces Deployment (Free `CPU Basic` 2 vCPU / 16GB RAM)
+
+Deploy the standalone Docker demo bundle using [deploy/Dockerfile.demo](deploy/Dockerfile.demo) and [deploy/hf-space/README.md](deploy/hf-space/README.md):
+
+```bash
+HF_TOKEN=<your_write_token> ./scripts/deploy_hf_space.sh <hf_username>/<space_name>
+```
+
+The free `CPU Basic` tier (2 vCPU / 16GB RAM) sleeps after 48h of inactivity and wakes automatically on the next HTTP request.
 
 What this exercises offline across synthetic regions (`가상광역시 해안구` and `가상광역시 등대구`):
 - Spatial GeoJSON layers including unassessed (`null` / `미평가`) cells on the `해수면 상승` metric

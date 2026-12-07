@@ -61,9 +61,56 @@ def _format_number(value: int | float) -> str:
     return f"{value:,}"
 
 
+def _resolve_chart_font(candidates: list[str], size: int):
+    from PIL import ImageFont
+
+    matplotlib_ttf_dir: Path | None = None
+    findfont = None
+    try:
+        import matplotlib
+        from matplotlib import font_manager
+
+        matplotlib_ttf_dir = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
+        findfont = font_manager.findfont
+    except Exception:
+        pass
+
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            return ImageFont.truetype(candidate, size)
+        except OSError:
+            pass
+        candidate_path = Path(candidate)
+        if not candidate_path.is_absolute() and matplotlib_ttf_dir is not None:
+            bundled = matplotlib_ttf_dir / candidate_path.name
+            if bundled.is_file():
+                try:
+                    return ImageFont.truetype(str(bundled), size)
+                except OSError:
+                    pass
+        if findfont is not None:
+            try:
+                resolved = findfont(candidate_path.stem, fallback_to_default=False)
+                if resolved and Path(resolved).is_file():
+                    return ImageFont.truetype(resolved, size)
+            except Exception:
+                pass
+
+    if matplotlib_ttf_dir is not None:
+        fallback = matplotlib_ttf_dir / "DejaVuSans-Bold.ttf"
+        if fallback.is_file():
+            try:
+                return ImageFont.truetype(str(fallback), size)
+            except OSError:
+                pass
+    return None
+
+
 def _apply_chart_title(path: Path, title: str) -> Path:
     """Replace a static MCP chart's fixed English title with a Korean title."""
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 
     font_candidates = [
         os.environ.get("MCP_FONT_PATH", ""),
@@ -72,15 +119,7 @@ def _apply_chart_title(path: Path, title: str) -> Path:
         str(Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "malgunbd.ttf"),
         "DejaVuSans-Bold.ttf",
     ]
-    font = None
-    for candidate in font_candidates:
-        if not candidate:
-            continue
-        try:
-            font = ImageFont.truetype(candidate, 21)
-            break
-        except OSError:
-            continue
+    font = _resolve_chart_font(font_candidates, 21)
     if font is None:
         return path
 

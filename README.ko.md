@@ -199,18 +199,33 @@ flowchart LR
 
 ### 1분 로컬 체험 (합성 데이터 데모 모드)
 
-원본 `Coastal-Assessment-Agent` 데이터셋이 공개 저장소에서 제외되어 있으므로, 결정론적 72셀 합성 GeoPackage + Parquet 격자를 생성해 오프라인으로 API를 바로 실행해 볼 수 있습니다(`COASTAL_DEMO_MODE=1`).
+원본 `Coastal-Assessment-Agent` 데이터셋이 공개 저장소에서 제외되어 있으므로, 프런트엔드를 빌드한 뒤 결정론적 72셀 합성 GeoPackage + Parquet 격자로 전체 UI + API를 오프라인 실행할 수 있습니다(`COASTAL_DEMO_MODE=1`).
 
 ```bash
+cd frontend && npm ci && npm run build && cd ..
 pip install -r requirements.service.txt
 python scripts/run_demo.py
 ```
 
-또는 Uvicorn으로 직접 실행할 수 있습니다.
+Uvicorn 직접 실행 또는 단일 컨테이너 Docker 데모 실행:
 
 ```bash
 COASTAL_DEMO_MODE=1 uvicorn coastal_web.main:app --app-dir backend --reload
+
+# 단일 컨테이너 Docker 데모 (UI + API, 포트 7860)
+docker build -f deploy/Dockerfile.demo -t coastal-hazard-demo .
+docker run --rm -p 7860:7860 coastal-hazard-demo
 ```
+
+#### Hugging Face Spaces 원클릭 배포 (무료 `CPU Basic` 2 vCPU / 16GB RAM)
+
+[deploy/Dockerfile.demo](deploy/Dockerfile.demo)와 [deploy/hf-space/README.md](deploy/hf-space/README.md)를 사용해 Docker SDK Space로 바로 배포할 수 있습니다.
+
+```bash
+HF_TOKEN=<your_write_token> ./scripts/deploy_hf_space.sh <hf_username>/<space_name>
+```
+
+무료 `CPU Basic` 티어(2 vCPU / 16GB RAM)는 48시간 비활성 후 절전되며, 다음 요청 시 자동으로 깨어납니다.
 
 합성 지역(`가상광역시 해안구`, `가상광역시 등대구`)에서 로컬로 검증할 수 있는 기능은 다음과 같습니다.
 - `해수면 상승` 지표의 미평가(`null`) 격자를 포함한 공간 GeoJSON 레이어 서빙

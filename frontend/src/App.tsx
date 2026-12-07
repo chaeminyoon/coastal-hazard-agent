@@ -97,6 +97,12 @@ const STARTERS = [
   "/공간분석",
 ];
 
+const DEMO_STARTERS = [
+  "가상광역시 해안구의 해수면 상승 미평가 격자 현황을 알려줘",
+  "가상광역시 해안구 고위험 읍면동 순위를 비교해줘",
+  "가상광역시 해안구 종합 위험성 보고서를 작성해줘",
+] as const;
+
 type ChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -478,6 +484,7 @@ function App() {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sending, setSending] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [toast, setToast] = useState<{
     message: string;
@@ -574,6 +581,18 @@ function App() {
 
   useEffect(() => {
     loadRegions();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.healthReady().then((health) => {
+      if (!cancelled && health?.checks?.demo_mode === true) {
+        setDemoMode(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -1245,9 +1264,8 @@ function App() {
     });
   };
 
-  const submit = async (event?: FormEvent) => {
-    event?.preventDefault();
-    const prompt = input.trim();
+  const submitPrompt = async (rawPrompt: string) => {
+    const prompt = rawPrompt.trim();
     if (!prompt || sending) return;
     const history = messages.flatMap<ChatHistoryItem>((message) => {
       if (message.role === "user" && message.text) {
@@ -1367,6 +1385,11 @@ function App() {
       await askData(prompt, targetRegion, history, resolvedContext);
     }
     setSending(false);
+  };
+
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
+    await submitPrompt(input);
   };
 
   const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1560,6 +1583,30 @@ function App() {
 
         <section className="chat-scroll" aria-label="대화 내용">
           <div className="chat-column">
+            {demoMode && (
+              <div className="demo-banner" role="status" aria-label="합성 데모 모드">
+                <div className="demo-banner-badge">
+                  <Sparkles size={14} />
+                  <strong>Synthetic Demo Mode · 가상광역시 해안구 · 등대구</strong>
+                </div>
+                <div className="demo-starter-row" aria-label="데모 추천 질의">
+                  {DEMO_STARTERS.map((starter) => (
+                    <button
+                      key={starter}
+                      type="button"
+                      className="demo-starter-button"
+                      disabled={sending}
+                      onClick={() => {
+                        setInput(starter);
+                        void submitPrompt(starter);
+                      }}
+                    >
+                      {starter}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {loadError && <div className="notice error"><CircleAlert size={16} /> {loadError}</div>}
             {messages.length === 0 && <Welcome region={region ? displayRegionName(region) : null} onSelect={setInput} />}
             {messages.map((message) => (

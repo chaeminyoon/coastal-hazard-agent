@@ -951,17 +951,20 @@ describe("coastal chat workspace", () => {
   });
 
   it("starts a report from the slash command", async () => {
-    const fetchMock = vi.fn()
-      .mockImplementationOnce(() => response(regions))
-      .mockImplementationOnce(() => response({ job_id: "job-1", status: "queued" }))
-      .mockImplementationOnce(() => response({
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/health/ready") return response({ status: "ok", checks: {} });
+      if (url === "/api/regions") return response(regions);
+      if (url === "/api/reports") return response({ job_id: "job-1", status: "queued" });
+      if (url === "/api/reports/job-1") return response({
         job_id: "job-1",
         status: "queued",
         stage: null,
         progress: 0,
         result: {},
         errors: [],
-      }));
+      });
+      throw new Error(`unexpected request: ${url}`);
+    });
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("EventSource", class {
       addEventListener() {}
@@ -1603,7 +1606,7 @@ describe("coastal chat workspace", () => {
   });
 
   it("changes the analysis region through chat without running a query", async () => {
-    const fetchMock = vi.fn(() => response(regions));
+    const fetchMock = vi.fn((_url: string) => response(regions));
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
@@ -1615,7 +1618,7 @@ describe("coastal chat workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
 
     expect(await screen.findByText("분석 지역을 부산광역시 해운대구로 변경했습니다.")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url !== "/health/ready")).toHaveLength(1);
   });
 
   it("keeps structured analysis filters for a follow-up question", async () => {

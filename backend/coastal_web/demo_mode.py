@@ -227,11 +227,22 @@ class DemoQueryEngine:
             self.con.close()
 
 
+def _extract_user_question(prompt: str) -> str:
+    marker = "\n질문: "
+    if marker in prompt:
+        return prompt.rsplit(marker, 1)[-1].strip()
+    if "데이터 설명 원칙:" in prompt:
+        return prompt.rsplit("\n\n", 1)[-1].strip()
+    return prompt
+
+
 def _detect_demo_region(prompt: str) -> tuple[str, str | None]:
-    if "해안구" in prompt:
-        return "가상광역시", "해안구"
-    if "등대구" in prompt:
-        return "가상광역시", "등대구"
+    user_question = _extract_user_question(prompt)
+    for text in (user_question, prompt):
+        if "해안구" in text:
+            return "가상광역시", "해안구"
+        if "등대구" in text:
+            return "가상광역시", "등대구"
     return "가상광역시", None
 
 
@@ -247,6 +258,7 @@ def demo_ask(prompt: str, engine=None) -> dict[str, Any]:
     if engine is None:
         raise ValueError("DemoQueryEngine 인스턴스가 필요합니다.")
 
+    user_question = _extract_user_question(prompt)
     city, district = _detect_demo_region(prompt)
     region_label = f"{city} {district}" if district else city
     where = _region_where(city, district)
@@ -291,7 +303,7 @@ def demo_ask(prompt: str, engine=None) -> dict[str, Any]:
             "grounded": True,
         }
 
-    if any(token in prompt for token in ("해수면", "미평가", "결측")):
+    if any(token in user_question for token in ("해수면", "미평가", "결측")):
         sql = (
             'SELECT "ADM_NM" AS region, '
             'COUNT(*) AS grid_count, '

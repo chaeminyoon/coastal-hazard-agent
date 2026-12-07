@@ -3374,3 +3374,48 @@ body h2 {
   width: 100%;
   max-width: 640px;
 }
+
+.demo-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  background: linear-gradient(135deg, #eef6ff 0%, #f6faff 100%);
+  border: 1px solid #bfd7f4;
+  border-radius: 12px;
+}
+
+.demo-banner-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #124c8d;
+}
+
+.demo-starter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.demo-starter-button {
+  padding: 7px 12px;
+  color: #174c87;
+  background: #ffffff;
+  border: 1px solid #c2d7ef;
+  border-radius: 999px;
+  text-align: left;
+  transition: background .18s ease, border-color .18s ease, color .18s ease;
+}
+
+.demo-starter-button:hover:not(:disabled) {
+  color: #0d4485;
+  background: #e9f3ff;
+  border-color: #84b4ea;
+}
+
+.demo-starter-button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}

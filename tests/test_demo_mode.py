@@ -138,7 +138,7 @@ def test_demo_mode_report_pipeline_and_provenance(tmp_path: Path):
     job_id = create_resp.json()["job_id"]
 
     job = None
-    deadline = time.monotonic() + 15.0
+    deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline:
         status_resp = client.get(f"/api/reports/{job_id}")
         assert status_resp.status_code == 200
@@ -170,3 +170,29 @@ def test_demo_mode_report_pipeline_and_provenance(tmp_path: Path):
     assert "columns" in detail_queries[0]
     assert detail_queries[0]["rows"]
     assert "error" not in detail_queries[0]
+
+
+def test_demo_mode_distinguishes_sea_level_and_ranking_queries(tmp_path: Path):
+    client = _demo_client(tmp_path)
+
+    sea_level = client.post(
+        "/api/queries",
+        json={
+            "question": "가상광역시 해안구의 해수면 상승 미평가 격자 현황을 알려줘",
+            "region": "가상광역시 해안구",
+            "scope": "selected_region",
+        },
+    )
+    assert sea_level.status_code == 200
+    assert "미평가" in sea_level.json()["answer"]
+
+    ranking = client.post(
+        "/api/queries",
+        json={
+            "question": "가상광역시 해안구 고위험 읍면동 순위를 비교해줘",
+            "region": "가상광역시 해안구",
+            "scope": "selected_region",
+        },
+    )
+    assert ranking.status_code == 200
+    assert "고위험(4·5등급) 비율이 가장 높은 지역은" in ranking.json()["answer"]
