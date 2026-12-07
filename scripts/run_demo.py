@@ -27,17 +27,21 @@ def main() -> int:
     args = parser.parse_args()
 
     os.environ["COASTAL_DEMO_MODE"] = "1"
+    os.environ.setdefault("COASTAL_LOCALE", "en")
 
     from coastal_web.config import Settings
     from coastal_web.demo_mode import ensure_demo_assets
 
     settings = Settings.from_env()
     settings.artifact_root.mkdir(parents=True, exist_ok=True)
-    gpkg_path, parquet_path = ensure_demo_assets(settings.artifact_root / "demo_data")
+    gpkg_path, parquet_path = ensure_demo_assets(
+        settings.artifact_root / "demo_data",
+        locale=settings.locale,
+    )
 
     print(f"[demo] GeoPackage: {gpkg_path}")
     print(f"[demo] Parquet:    {parquet_path}")
-    print("[demo] Regions:    가상광역시 해안구, 가상광역시 등대구")
+    print("[demo] Regions:    Bayview Harbor District, Bayview Lighthouse District")
 
     if args.generate_only:
         return 0

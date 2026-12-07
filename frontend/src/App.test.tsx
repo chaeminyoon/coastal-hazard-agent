@@ -832,8 +832,8 @@ describe("coastal chat workspace", () => {
 
     render(<App />);
 
+    expect(await screen.findByRole("heading", { name: "연안재해 에이전트" })).toBeInTheDocument();
     expect(screen.queryByRole("img", { name: "GeoSR" })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "연안재해 에이전트" })).toBeInTheDocument();
     expect(screen.queryByText("COASTLINE")).not.toBeInTheDocument();
     expect(screen.queryByText("DATA INTELLIGENCE")).not.toBeInTheDocument();
     expect(screen.queryByText("LIVE ANALYSIS SESSION")).not.toBeInTheDocument();
@@ -844,19 +844,19 @@ describe("coastal chat workspace", () => {
     expect((await screen.findAllByText("부산광역시 수영구")).length).toBeGreaterThan(0);
   });
 
-  it("keeps the navigation pane fixed and uses the agent name", () => {
+  it("keeps the navigation pane fixed and uses the agent name", async () => {
     vi.stubGlobal("fetch", vi.fn(() => response(regions)));
     render(<App />);
 
+    expect(await screen.findByText("연안재해 에이전트", { selector: ".thread-item" })).toBeInTheDocument();
     expect(screen.queryByRole("separator", { name: "좌측 탐색창 너비 조절" })).not.toBeInTheDocument();
-    expect(screen.getByText("연안재해 에이전트", { selector: ".thread-item" })).toBeInTheDocument();
   });
 
-  it("restores sidebar icons and makes the CI a refresh link", () => {
+  it("restores sidebar icons and makes the CI a refresh link", async () => {
     vi.stubGlobal("fetch", vi.fn(() => response(regions)));
     render(<App />);
 
-    const navigation = screen.getByLabelText("주요 탐색");
+    const navigation = await screen.findByLabelText("주요 탐색");
     const icon = navigation.querySelector(".lucide") as SVGElement;
     expect(icon).toBeInTheDocument();
     expect(getComputedStyle(icon).display).not.toBe("none");

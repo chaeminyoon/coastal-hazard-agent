@@ -1,4 +1,5 @@
 import hashlib
+import inspect
 import io
 import json
 import math
@@ -124,6 +125,144 @@ for _group, _factors in SPATIAL_FACTOR_GROUPS.items():
         "grade_column": f"{factor}_등급",
     } for factor in _factors)
 
+SPATIAL_FACTOR_GROUPS_EN = {
+    "Hazard": ["wind", "rainfall", "storm_surge", "wave_height", "sea_level_rise"],
+    "Exposure": [
+        "population",
+        "buildings",
+        "farmland",
+        "greenhouses",
+        "industrial_sites",
+        "roads",
+        "aquaculture",
+        "ports_harbors",
+    ],
+    "Sensitivity": [
+        "elderly_population",
+        "hazardous_facilities",
+        "flood_area",
+        "basements",
+        "erosion_zones",
+        "steep_slopes",
+        "heritage_sites",
+    ],
+    "Adaptive Capacity": [
+        "shelters",
+        "disaster_fund",
+        "public_staff",
+        "volunteers",
+        "safety_insurance",
+    ],
+}
+
+SPATIAL_FACTOR_LABELS_EN = {
+    "wind": "Strong Wind",
+    "rainfall": "Heavy Rainfall",
+    "storm_surge": "Storm Surge",
+    "wave_height": "Wave Height",
+    "sea_level_rise": "Sea Level Rise",
+    "population": "Population",
+    "buildings": "Buildings",
+    "farmland": "Farmland",
+    "greenhouses": "Greenhouses",
+    "industrial_sites": "Industrial & Ports",
+    "roads": "Roads",
+    "aquaculture": "Aquaculture",
+    "ports_harbors": "Harbors & Piers",
+    "elderly_population": "Elderly Population",
+    "hazardous_facilities": "Hazard Facilities",
+    "flood_area": "Flood Zone Area",
+    "basements": "Basement Units",
+    "erosion_zones": "Coastal Erosion",
+    "steep_slopes": "Steep Slopes",
+    "heritage_sites": "Heritage Sites",
+    "shelters": "Shelters",
+    "disaster_fund": "Disaster Fund",
+    "public_staff": "Emergency Staff",
+    "volunteers": "Volunteer Corps",
+    "safety_insurance": "Safety Insurance",
+}
+
+SPATIAL_FACTOR_UNITS_EN = {
+    "wind": "m/s",
+    "rainfall": "mm/h",
+    "storm_surge": "m",
+    "wave_height": "m",
+    "sea_level_rise": "mm/yr",
+    "population": "people",
+    "buildings": "m²",
+    "farmland": "m²",
+    "greenhouses": "m²",
+    "industrial_sites": "m²",
+    "roads": "m²",
+    "aquaculture": "m²",
+    "ports_harbors": "m²",
+    "elderly_population": "people",
+    "hazardous_facilities": "grade",
+    "flood_area": "m²",
+    "basements": "m²",
+    "erosion_zones": "grade",
+    "steep_slopes": "grade",
+    "heritage_sites": "m²",
+    "shelters": "cap/person",
+    "disaster_fund": "USD/person",
+    "public_staff": "per 10k",
+    "volunteers": "per 10k",
+    "safety_insurance": "USD",
+}
+
+SPATIAL_GRADE_METRICS_EN = [
+    {
+        "id": "overall",
+        "label": "Overall Risk",
+        "group": "Overall",
+        "grade_column": "risk_index_grade",
+    },
+    {
+        "id": "hazard",
+        "label": "Hazard",
+        "group": "Composite Index",
+        "grade_column": "hazard_index_grade",
+    },
+    {
+        "id": "exposure",
+        "label": "Exposure",
+        "group": "Composite Index",
+        "grade_column": "exposure_index_grade",
+    },
+    {
+        "id": "sensitivity",
+        "label": "Sensitivity",
+        "group": "Composite Index",
+        "grade_column": "sensitivity_index_grade",
+    },
+    {
+        "id": "reduction",
+        "label": "Adaptive Capacity",
+        "group": "Composite Index",
+        "grade_column": "reduction_index_grade",
+    },
+]
+for _group_en, _factors_en in SPATIAL_FACTOR_GROUPS_EN.items():
+    SPATIAL_GRADE_METRICS_EN.extend({
+        "id": factor,
+        "label": SPATIAL_FACTOR_LABELS_EN[factor],
+        "group": _group_en,
+        "grade_column": f"{factor}_grade",
+    } for factor in _factors_en)
+
+PROPERTY_COLUMNS_EN = [
+    "FTR_IDN",
+    "SD_NM",
+    "SGG_NM",
+    "ADM_NM",
+    "hazard_index_grade",
+    "exposure_index_grade",
+    "sensitivity_index_grade",
+    "reduction_index_grade",
+    "risk_index_grade",
+]
+
 
 def agent_root() -> Path:
     return Path(os.environ.get("COASTAL_AGENT_ROOT", DEFAULT_AGENT_ROOT)).resolve()
@@ -167,6 +306,7 @@ class SpatialService:
         export_root: Path | str | None = None,
         annotation_root: Path | str | None = None,
         engine_factory=None,
+        locale: str = "ko",
     ):
         use_default_source = gpkg_path is None
         if gpkg_path is None or layer is None:
@@ -185,12 +325,21 @@ class SpatialService:
         self.export_root = Path(export_root or SPATIAL_EXPORT_ROOT)
         self.annotation_root = Path(annotation_root or SPATIAL_ANNOTATION_ROOT)
         self.engine_factory = engine_factory
+        self.locale = locale
+        self._is_en = locale == "en"
+        self._property_columns = PROPERTY_COLUMNS_EN if self._is_en else self.PROPERTY_COLUMNS
+        self._risk_grade = "risk_index_grade" if self._is_en else self.RISK_GRADE
+        self._grade_metrics = SPATIAL_GRADE_METRICS_EN if self._is_en else self.GRADE_METRICS
+        self._factor_groups = SPATIAL_FACTOR_GROUPS_EN if self._is_en else SPATIAL_FACTOR_GROUPS
+        self._factor_units = SPATIAL_FACTOR_UNITS_EN if self._is_en else SPATIAL_FACTOR_UNITS
+        self._raw_suffix = "_raw" if self._is_en else "_원자료"
+        self._grade_suffix = "_grade" if self._is_en else "_등급"
 
     def _attach_raw_factor_data(self, frame):
         """GPKG의 격자 ID에 DuckDB 원자료를 결합한다."""
         raw_columns = [
-            f"{factor}_원자료"
-            for factors in SPATIAL_FACTOR_GROUPS.values()
+            f"{factor}{self._raw_suffix}"
+            for factors in self._factor_groups.values()
             for factor in factors
         ]
         if any(column in frame for column in raw_columns) or not (
@@ -237,9 +386,24 @@ class SpatialService:
         return value.replace("'", "''")
 
     def _metric(self, metric: str = "overall") -> dict:
-        selected = next((item for item in self.GRADE_METRICS if item["id"] == metric), None)
+        selected = next((item for item in self._grade_metrics if item["id"] == metric), None)
         if selected is None:
-            raise ValueError(f"지원하지 않는 평가항목입니다: {metric}")
+            lowered = str(metric).strip().lower()
+            selected = next(
+                (
+                    item
+                    for item in self._grade_metrics
+                    if item["id"].lower() == lowered or item["label"].lower() == lowered
+                ),
+                None,
+            )
+        if selected is None:
+            msg = (
+                f"Unsupported metric: {metric}"
+                if self._is_en
+                else f"지원하지 않는 평가항목입니다: {metric}"
+            )
+            raise ValueError(msg)
         return selected
 
     def _where(
@@ -272,7 +436,7 @@ class SpatialService:
 
         fields = set(pyogrio.read_info(self.gpkg_path, layer=self.layer)["fields"])
         grade_column = self._metric(metric)["grade_column"]
-        columns = [column for column in self.PROPERTY_COLUMNS if column in fields]
+        columns = [column for column in self._property_columns if column in fields]
         if grade_column in fields and grade_column not in columns:
             columns.append(grade_column)
         return columns
@@ -282,7 +446,7 @@ class SpatialService:
 
         info = pyogrio.read_info(self.gpkg_path, layer=self.layer)
         fields = set(info["fields"])
-        metrics = [metric for metric in self.GRADE_METRICS if metric["grade_column"] in fields]
+        metrics = [metric for metric in self._grade_metrics if metric["grade_column"] in fields]
         frame = pyogrio.read_dataframe(
             self.gpkg_path,
             layer=self.layer,
@@ -300,7 +464,7 @@ class SpatialService:
         overall = next(item for item in metric_items if item["id"] == "overall")
         return {
             "id": "risk_grid",
-            "name": "연안재해 위험 격자",
+            "name": "Coastal Hazard Risk Grid" if self._is_en else "연안재해 위험 격자",
             "feature_count": int(len(frame)),
             "geometry_type": info["geometry_type"],
             "source_crs": info["crs"],
@@ -369,7 +533,7 @@ class SpatialService:
         import pyogrio
 
         fields = set(pyogrio.read_info(self.gpkg_path, layer=self.layer)["fields"])
-        requested = list(dict.fromkeys([*self.PROPERTY_COLUMNS, *(columns or [])]))
+        requested = list(dict.fromkeys([*self._property_columns, *(columns or [])]))
         selected_columns = [column for column in requested if column in fields]
         return pyogrio.read_dataframe(
             self.gpkg_path,
@@ -380,14 +544,52 @@ class SpatialService:
 
     @staticmethod
     def _grade_values(text: str) -> list[str]:
-        matches = re.findall(r"([1-5](?:\s*[·,와과~\-]\s*[1-5])*)\s*등급", text)
-        return sorted({grade for match in matches for grade in re.findall(r"[1-5]", match)})
+        grades: set[str] = set()
+        patterns = [
+            *re.findall(r"([1-5](?:\s*[·,와과~\-]\s*[1-5])*)\s*등급", text),
+            *re.findall(
+                r"\bgrades?\s+([1-5](?:\s*(?:[·,&~\-]|to|and|or)\s*[1-5])*)",
+                text,
+                re.IGNORECASE,
+            ),
+            *re.findall(
+                r"([1-5](?:\s*(?:[·,&~\-]|to|and|or)\s*[1-5])*)\s+grades?\b",
+                text,
+                re.IGNORECASE,
+            ),
+        ]
+        for match in patterns:
+            for start, end in re.findall(r"([1-5])\s*(?:[~～\-]|to)\s*([1-5])", match, re.IGNORECASE):
+                lo, hi = sorted((int(start), int(end)))
+                grades.update(str(value) for value in range(lo, hi + 1))
+            grades.update(re.findall(r"[1-5]", match))
+        return sorted(grades)
 
     def _question_conditions(self, question: str) -> list[dict]:
         candidates = []
         occupied: list[tuple[int, int]] = []
-        for metric in sorted(self.GRADE_METRICS, key=lambda item: len(item["label"]), reverse=True):
-            for match in re.finditer(re.escape(metric["label"]), question):
+        all_metrics = list(
+            {
+                (item["id"], item["label"], item["grade_column"]): item
+                for item in [*self._grade_metrics, *SPATIAL_GRADE_METRICS, *SPATIAL_GRADE_METRICS_EN]
+            }.values()
+        )
+        for metric in sorted(all_metrics, key=lambda item: len(item["label"]), reverse=True):
+            for match in re.finditer(re.escape(metric["label"]), question, re.IGNORECASE):
+                span = match.span()
+                if any(span[0] < end and start < span[1] for start, end in occupied):
+                    continue
+                occupied.append(span)
+                resolved = next(
+                    (item for item in self._grade_metrics if item["id"] == metric["id"]),
+                    metric,
+                )
+                candidates.append((span[0], span[1], resolved))
+                break
+        for metric in sorted(self._grade_metrics, key=lambda item: len(item["id"]), reverse=True):
+            if not re.fullmatch(r"[A-Za-z0-9_]+", metric["id"]):
+                continue
+            for match in re.finditer(rf"\b{re.escape(metric['id'])}\b", question, re.IGNORECASE):
                 span = match.span()
                 if any(span[0] < end and start < span[1] for start, end in occupied):
                     continue
@@ -396,7 +598,9 @@ class SpatialService:
                 break
         candidates.sort(key=lambda item: item[0])
         global_grades = self._grade_values(question)
-        if not global_grades and "고위험" in question:
+        if not global_grades and (
+            "고위험" in question or re.search(r"high[- ]?risk", question, re.IGNORECASE)
+        ):
             global_grades = ["4", "5"]
         conditions = []
         for index, (start, end, metric) in enumerate(candidates):
@@ -454,10 +658,24 @@ class SpatialService:
                 "answer": summary,
                 "region": region,
                 "grounded": True,
-                "queries": evidence.get("queries") or [evidence.get("source", "GPKG 공간조회")],
+                "queries": evidence.get("queries")
+                or [
+                    evidence.get(
+                        "source",
+                        "GPKG spatial query" if self._is_en else "GPKG 공간조회",
+                    )
+                ],
                 "results": [{
-                    "columns": ["지표", "값", "단위"],
-                    "rows": [["대상 격자", int(len(frame)), "개"]],
+                    "columns": (
+                        ["Metric", "Value", "Unit"]
+                        if self._is_en
+                        else ["지표", "값", "단위"]
+                    ),
+                    "rows": [[
+                        "Target Grid Cells" if self._is_en else "대상 격자",
+                        int(len(frame)),
+                        "cells" if self._is_en else "개",
+                    ]],
                 }],
             },
         }
@@ -465,7 +683,11 @@ class SpatialService:
     def filter_from_question(self, region: str, question: str) -> dict:
         conditions = self._question_conditions(question)
         if not conditions:
-            raise ValueError("질문에서 평가항목과 등급 조건을 찾지 못했습니다.")
+            raise ValueError(
+                "Could not find a metric and grade condition in the question."
+                if self._is_en
+                else "질문에서 평가항목과 등급 조건을 찾지 못했습니다."
+            )
         frame = self._spatial_operation_frame(
             region,
             [condition["grade_column"] for condition in conditions],
@@ -473,25 +695,42 @@ class SpatialService:
         for condition in conditions:
             column = condition["grade_column"]
             if column not in frame:
-                raise ValueError(f"공간 레이어에 {condition['label']} 등급이 없습니다.")
+                raise ValueError(
+                    f"Spatial layer does not contain {condition['label']} grade."
+                    if self._is_en
+                    else f"공간 레이어에 {condition['label']} 등급이 없습니다."
+                )
             frame = frame.loc[frame[column].astype(str).isin(condition["grades"])].copy()
-        condition_text = " · ".join(
-            f"{item['label']} {','.join(item['grades'])}등급" for item in conditions
-        )
-        summary = f"{condition_text} 조건을 모두 만족하는 격자는 {len(frame):,}개입니다."
+        if self._is_en:
+            condition_text = " · ".join(
+                f"{item['label']} Grade {','.join(item['grades'])}" for item in conditions
+            )
+            summary = f"{len(frame):,} grid cells match {condition_text}."
+            name = f"Filter · {condition_text}"
+            queries = [
+                f"GPKG attribute filter · {item['grade_column']} IN ({', '.join(item['grades'])})"
+                for item in conditions
+            ]
+        else:
+            condition_text = " · ".join(
+                f"{item['label']} {','.join(item['grades'])}등급" for item in conditions
+            )
+            summary = f"{condition_text} 조건을 모두 만족하는 격자는 {len(frame):,}개입니다."
+            name = f"복합필터 · {condition_text}"
+            queries = [
+                f"GPKG 속성필터 · {item['grade_column']} IN ({', '.join(item['grades'])})"
+                for item in conditions
+            ]
         return self._operation_result(
             "filter",
-            f"복합필터 · {condition_text}",
+            name,
             region,
             frame,
             summary,
             conditions=conditions,
             evidence={
                 "source": f"GPKG · {self.layer}",
-                "queries": [
-                    f"GPKG 속성필터 · {item['grade_column']} IN ({', '.join(item['grades'])})"
-                    for item in conditions
-                ],
+                "queries": queries,
             },
         )
 
@@ -508,20 +747,28 @@ class SpatialService:
         from shapely.geometry import mapping
 
         selected_metric = self._metric(metric)
-        impact_columns = [
-            "인구_원자료", "고령인구_원자료", "건물_원자료", "대피소_원자료",
-        ]
+        impact_columns = (
+            ["population_raw", "elderly_population_raw", "buildings_raw", "shelters_raw"]
+            if self._is_en
+            else ["인구_원자료", "고령인구_원자료", "건물_원자료", "대피소_원자료"]
+        )
         frame = self._spatial_operation_frame(
             region,
             [selected_metric["grade_column"], *impact_columns],
         )
         frame = self._attach_raw_factor_data(frame)
         if frame.crs is None:
-            raise ValueError("공간 레이어 좌표계가 없습니다.")
+            raise ValueError(
+                "Spatial layer has no CRS." if self._is_en else "공간 레이어 좌표계가 없습니다."
+            )
         projected = frame if not frame.crs.is_geographic else frame.to_crs(5179)
         source = projected.loc[projected["FTR_IDN"].astype(str) == str(ftr_id)]
         if source.empty:
-            raise ValueError("선택한 격자를 공간 레이어에서 찾지 못했습니다.")
+            raise ValueError(
+                "Selected grid cell was not found in the spatial layer."
+                if self._is_en
+                else "선택한 격자를 공간 레이어에서 찾지 못했습니다."
+            )
         source_geometry = source.geometry.iloc[0]
         analysis_geometry = (
             source_geometry
@@ -535,16 +782,31 @@ class SpatialService:
                 selected[selected_metric["grade_column"]].astype(str).isin(safe_grades)
             ].copy()
         mode = "adjacent" if distance_m <= 0 else "buffer"
-        label = "직접 인접" if mode == "adjacent" else f"{distance_m:g}m 이내"
-        impact_specs = [
-            ("population", "영향권 인구", "인구_원자료", "명", "합계"),
-            ("elderly_population", "영향권 고령인구", "고령인구_원자료", "명", "합계"),
-            ("building_area", "영향권 건물면적", "건물_원자료", "m²", "합계"),
-            (
-                "shelter_capacity", "대피소 수용지표", "대피소_원자료",
-                SPATIAL_FACTOR_UNITS["대피소"], "평균",
-            ),
-        ]
+        if self._is_en:
+            label = "adjacent" if mode == "adjacent" else f"within {distance_m:g}m"
+            impact_specs = [
+                ("population", "Affected Population", "population_raw", "people", "sum"),
+                ("elderly_population", "Affected Elderly Population", "elderly_population_raw", "people", "sum"),
+                ("building_area", "Affected Building Area", "buildings_raw", "m²", "sum"),
+                (
+                    "shelter_capacity",
+                    "Shelter Capacity",
+                    "shelters_raw",
+                    self._factor_units["shelters"],
+                    "mean",
+                ),
+            ]
+        else:
+            label = "직접 인접" if mode == "adjacent" else f"{distance_m:g}m 이내"
+            impact_specs = [
+                ("population", "영향권 인구", "인구_원자료", "명", "합계"),
+                ("elderly_population", "영향권 고령인구", "고령인구_원자료", "명", "합계"),
+                ("building_area", "영향권 건물면적", "건물_원자료", "m²", "합계"),
+                (
+                    "shelter_capacity", "대피소 수용지표", "대피소_원자료",
+                    SPATIAL_FACTOR_UNITS["대피소"], "평균",
+                ),
+            ]
         impact = []
         for impact_id, impact_label, column, unit, aggregation in impact_specs:
             if column not in selected:
@@ -552,7 +814,7 @@ class SpatialService:
             values = pd.to_numeric(selected[column], errors="coerce").dropna()
             if values.empty:
                 continue
-            value = values.mean() if aggregation == "평균" else values.sum()
+            value = values.mean() if aggregation in {"평균", "mean"} else values.sum()
             impact.append({
                 "id": impact_id,
                 "label": impact_label,
@@ -560,19 +822,34 @@ class SpatialService:
                 "unit": unit,
                 "aggregation": aggregation,
             })
-        impact_text = next(
-            (
-                f" 영향권 인구 {item['value']:g}{item['unit']}를 포함합니다."
-                for item in impact if item["id"] == "population"
-            ),
-            "",
-        )
+        if self._is_en:
+            impact_text = next(
+                (
+                    f" Includes {item['value']:g} {item['unit']} in the impact zone."
+                    for item in impact if item["id"] == "population"
+                ),
+                "",
+            )
+            op_name = f"Cell {ftr_id} ({label})"
+            summary = f"{len(selected):,} grid cells {label} of cell {ftr_id}.{impact_text}"
+            impact_cols = ["Impact Metric", "Value", "Unit", "Aggregation"]
+        else:
+            impact_text = next(
+                (
+                    f" 영향권 인구 {item['value']:g}{item['unit']}를 포함합니다."
+                    for item in impact if item["id"] == "population"
+                ),
+                "",
+            )
+            op_name = f"{ftr_id} 격자 {label}"
+            summary = f"{ftr_id} 격자의 {label} 대상 격자는 {len(selected):,}개입니다.{impact_text}"
+            impact_cols = ["영향 지표", "값", "단위", "집계"]
         result = self._operation_result(
             mode,
-            f"{ftr_id} 격자 {label}",
+            op_name,
             region,
             selected,
-            f"{ftr_id} 격자의 {label} 대상 격자는 {len(selected):,}개입니다.{impact_text}",
+            summary,
             conditions=[{
                 "metric_id": metric,
                 "label": selected_metric["label"],
@@ -587,7 +864,7 @@ class SpatialService:
         )
         if impact:
             result["report_material"]["results"].append({
-                "columns": ["영향 지표", "값", "단위", "집계"],
+                "columns": impact_cols,
                 "rows": [
                     [item["label"], item["value"], item["unit"], item["aggregation"]]
                     for item in impact
@@ -653,13 +930,23 @@ class SpatialService:
             crs=selected.crs,
         )
         largest = max((len(component) for component in clusters), default=0)
-        summary = (
-            f"{selected_metric['label']} {','.join(safe_grades)}등급 격자에서 "
-            f"{len(clusters):,}개 군집을 확인했습니다. 가장 큰 군집은 {largest:,}개 격자입니다."
-        )
+        if self._is_en:
+            summary = (
+                f"Identified {len(clusters):,} clusters among {selected_metric['label']} "
+                f"Grade {','.join(safe_grades)} cells. Largest cluster has {largest:,} cells."
+            )
+            op_name = f"{selected_metric['label']} Hotspots"
+            hotspot_queries = ["GPKG spatial adjacency graph · connected-component clustering"]
+        else:
+            summary = (
+                f"{selected_metric['label']} {','.join(safe_grades)}등급 격자에서 "
+                f"{len(clusters):,}개 군집을 확인했습니다. 가장 큰 군집은 {largest:,}개 격자입니다."
+            )
+            op_name = f"{selected_metric['label']} 핫스팟"
+            hotspot_queries = ["GPKG 격자 교차 그래프 · 연결요소 군집 분석"]
         return self._operation_result(
             "hotspot",
-            f"{selected_metric['label']} 핫스팟",
+            op_name,
             region,
             clustered,
             summary,
@@ -671,7 +958,7 @@ class SpatialService:
             }],
             evidence={
                 "source": f"GPKG · {self.layer}",
-                "queries": ["GPKG 격자 교차 그래프 · 연결요소 군집 분석"],
+                "queries": hotspot_queries,
             },
             extra_stats={"cluster_count": len(clusters), "largest_cluster": largest},
         )
@@ -682,16 +969,26 @@ class SpatialService:
 
         frame = self._spatial_operation_frame(region, [self._metric(metric)["grade_column"]])
         if frame.crs is None:
-            raise ValueError("공간 레이어 좌표계가 없습니다.")
+            raise ValueError(
+                "Spatial layer has no CRS." if self._is_en else "공간 레이어 좌표계가 없습니다."
+            )
         target = frame.loc[frame["FTR_IDN"].astype(str) == str(ftr_id)]
         if target.empty:
-            raise ValueError("선택한 격자를 공간 레이어에서 찾지 못했습니다.")
+            raise ValueError(
+                "Selected grid cell was not found in the spatial layer."
+                if self._is_en
+                else "선택한 격자를 공간 레이어에서 찾지 못했습니다."
+            )
         projected = target if not target.crs.is_geographic else target.to_crs(5179)
         probe = projected.geometry.iloc[0].representative_point().buffer(0.01)
         geometry = mapping(gpd.GeoSeries([probe], crs=projected.crs).to_crs(4326).iloc[0])
         result = self.analyze_selection(region, geometry, [], metric)
-        result["summary"] = f"{ftr_id} 격자 단일 분석입니다. {result['summary']}"
-        result["report_material"]["question"] = f"{ftr_id} 격자 위험 원인 분석"
+        if self._is_en:
+            result["summary"] = f"Single-cell analysis for {ftr_id}. {result['summary']}"
+            result["report_material"]["question"] = f"Risk driver analysis for cell {ftr_id}"
+        else:
+            result["summary"] = f"{ftr_id} 격자 단일 분석입니다. {result['summary']}"
+            result["report_material"]["question"] = f"{ftr_id} 격자 위험 원인 분석"
         return result
 
     def scope_from_queries(self, region: str, queries: list[str]) -> dict:
@@ -710,7 +1007,7 @@ class SpatialService:
             ):
                 focus_names.update(re.findall(r'[\'\"]([^\'\"]+)[\'\"]', match.group(1)))
             query_conditions = []
-            for metric in self.GRADE_METRICS:
+            for metric in self._grade_metrics:
                 column = metric["grade_column"]
                 in_match = re.search(
                     rf'["`]?{re.escape(column)}["`]?\s+IN\s*\(([^)]+)\)', sql, re.IGNORECASE,
@@ -753,15 +1050,22 @@ class SpatialService:
         frame = source_frame.iloc[0:0].copy()
         if scoped_frames:
             frame = pd.concat(scoped_frames).drop_duplicates(subset=["FTR_IDN"])
-        summary = f"실행 SQL의 지역·등급 조건이 적용된 조회 범위는 {len(frame):,}개 격자입니다."
+        if self._is_en:
+            summary = f"{len(frame):,} grid cells match the region and grade predicates in the executed SQL."
+            op_name = "SQL Query Spatial Scope"
+            evidence_source = "DuckDB SQL → GPKG Scope"
+        else:
+            summary = f"실행 SQL의 지역·등급 조건이 적용된 조회 범위는 {len(frame):,}개 격자입니다."
+            op_name = "질문에 사용된 데이터 조회 범위"
+            evidence_source = "DuckDB SQL → GPKG 범위 재현"
         return self._operation_result(
             "query_scope",
-            "질문에 사용된 데이터 조회 범위",
+            op_name,
             region,
             frame,
             summary,
             conditions=conditions,
-            evidence={"source": "DuckDB SQL → GPKG 범위 재현", "queries": queries},
+            evidence={"source": evidence_source, "queries": queries},
         )
 
     def analyze_selection(
@@ -780,18 +1084,26 @@ class SpatialService:
         try:
             selected_geometry = shape(geometry)
         except Exception as error:
-            raise ValueError("선택 영역 GeoJSON이 올바르지 않습니다.") from error
+            raise ValueError(
+                "Invalid selection GeoJSON."
+                if self._is_en
+                else "선택 영역 GeoJSON이 올바르지 않습니다."
+            ) from error
         if (
             selected_geometry.geom_type not in {"Polygon", "MultiPolygon"}
             or selected_geometry.is_empty
         ):
-            raise ValueError("선택 영역은 Polygon 또는 MultiPolygon이어야 합니다.")
+            raise ValueError(
+                "Selection area must be a Polygon or MultiPolygon."
+                if self._is_en
+                else "선택 영역은 Polygon 또는 MultiPolygon이어야 합니다."
+            )
 
         fields = set(pyogrio.read_info(self.gpkg_path, layer=self.layer)["fields"])
         analysis_columns = list(self._columns(metric))
-        for factors in SPATIAL_FACTOR_GROUPS.values():
+        for factors in self._factor_groups.values():
             for factor in factors:
-                for column in (f"{factor}_원자료", f"{factor}_등급"):
+                for column in (f"{factor}{self._raw_suffix}", f"{factor}{self._grade_suffix}"):
                     if column in fields and column not in analysis_columns:
                         analysis_columns.append(column)
         frame = pyogrio.read_dataframe(
@@ -802,7 +1114,9 @@ class SpatialService:
         )
         frame = self._attach_raw_factor_data(frame)
         if frame.crs is None:
-            raise ValueError("공간 레이어 좌표계가 없습니다.")
+            raise ValueError(
+                "Spatial layer has no CRS." if self._is_en else "공간 레이어 좌표계가 없습니다."
+            )
         projected_selection = (
             gpd.GeoSeries([selected_geometry], crs="EPSG:4326")
             .to_crs(frame.crs)
@@ -814,7 +1128,11 @@ class SpatialService:
         if safe_grades and grade_column in selected:
             selected = selected.loc[selected[grade_column].astype(str).isin(safe_grades)].copy()
         if selected.empty:
-            raise ValueError("선택 영역에 교차하는 격자가 없습니다.")
+            raise ValueError(
+                "No grid cells intersect the selected area."
+                if self._is_en
+                else "선택 영역에 교차하는 격자가 없습니다."
+            )
 
         grade_values = (
             selected[grade_column].dropna().astype(str)
@@ -848,8 +1166,8 @@ class SpatialService:
         }
 
         overlaps = []
-        for candidate in self.GRADE_METRICS:
-            if candidate["group"] not in {"종합", "복합지수"}:
+        for candidate in self._grade_metrics:
+            if candidate["group"] not in {"종합", "복합지수", "Overall", "Composite Index"}:
                 continue
             column = candidate["grade_column"]
             if column not in selected:
@@ -864,10 +1182,10 @@ class SpatialService:
             })
 
         drivers = []
-        for group, factors in SPATIAL_FACTOR_GROUPS.items():
+        for group, factors in self._factor_groups.items():
             for factor in factors:
-                raw_column = f"{factor}_원자료"
-                factor_grade_column = f"{factor}_등급"
+                raw_column = f"{factor}{self._raw_suffix}"
+                factor_grade_column = f"{factor}{self._grade_suffix}"
                 if raw_column not in frame or factor_grade_column not in frame:
                     continue
                 selected_raw = pd.to_numeric(selected[raw_column], errors="coerce").dropna()
@@ -884,10 +1202,15 @@ class SpatialService:
                 ) if len(region_factor_grades) else 0.0
                 high_mask = frame[factor_grade_column].astype(str).isin(["4", "5"])
                 high_raw = pd.to_numeric(frame.loc[high_mask, raw_column], errors="coerce").dropna()
+                factor_label = (
+                    SPATIAL_FACTOR_LABELS_EN.get(factor, factor) if self._is_en else factor
+                )
                 drivers.append({
-                    "factor": factor,
+                    "factor": factor_label,
                     "group": group,
-                    "unit": SPATIAL_FACTOR_UNITS.get(factor, "단위 미기재"),
+                    "unit": self._factor_units.get(
+                        factor, "unlisted" if self._is_en else "단위 미기재"
+                    ),
                     "selected_mean": round(float(selected_raw.mean()), 2),
                     "region_mean": round(float(region_raw.mean()), 2),
                     "selected_high_risk_pct": selected_high_pct,
@@ -912,34 +1235,84 @@ class SpatialService:
             "selection_id": selection_id,
             "metric": selected_metric,
         }
-        average_text = (
-            f"평균 등급은 {stats['average_grade']:.2f}등급이며, "
-            if stats["average_grade"] is not None
-            else ""
-        )
-        summary = (
-            f"선택 영역은 실제 GPKG 격자 {selected_count:,}개와 교차합니다. "
-            f"{average_text}4·5등급은 {high_risk_count:,}개({stats['high_risk_pct']:.1f}%)입니다."
-        )
-        driver_sentences = []
-        for driver in drivers[:3]:
-            unit = driver["unit"]
-            sentence = (
-                f"{driver['factor']} 원자료 평균 {driver['selected_mean']:.2f}{unit}"
-                f"(지역 전체 평균 {driver['region_mean']:.2f}{unit})이며, "
-                f"4·5등급 비율은 지역보다 {driver['difference_pct_point']:.1f}%p 높습니다"
+        if self._is_en:
+            average_text = (
+                f"Mean grade is {stats['average_grade']:.2f}, and "
+                if stats["average_grade"] is not None
+                else ""
             )
-            if driver["high_risk_range"]:
-                low, high = driver["high_risk_range"]
-                sentence += f". 실제 4·5등급 원자료 범위는 {low:.2f}~{high:.2f}{unit}입니다"
-            driver_sentences.append(sentence + ".")
-        analysis_narrative = " ".join(driver_sentences) or "비교 가능한 요인 원자료가 없습니다."
-        result_rows = [
-            ["교차 격자", selected_count, "개"],
-            ["평균 등급", stats["average_grade"], "등급"],
-            ["4·5등급 격자", high_risk_count, "개"],
-            ["4·5등급 비율", stats["high_risk_pct"], "%"],
-        ]
+            summary = (
+                f"The selected area intersects {selected_count:,} GPKG grid cells. "
+                f"{average_text}{high_risk_count:,} cells ({stats['high_risk_pct']:.1f}%) are Grade 4–5."
+            )
+            driver_sentences = []
+            for driver in drivers[:3]:
+                unit = driver["unit"]
+                sentence = (
+                    f"{driver['factor']} raw mean is {driver['selected_mean']:.2f} {unit} "
+                    f"(region mean {driver['region_mean']:.2f} {unit}), with Grade 4–5 share "
+                    f"{driver['difference_pct_point']:+.1f}%p vs. the region"
+                )
+                if driver["high_risk_range"]:
+                    low, high = driver["high_risk_range"]
+                    sentence += f"; observed Grade 4–5 raw range is {low:.2f}–{high:.2f} {unit}"
+                driver_sentences.append(sentence + ".")
+            analysis_narrative = " ".join(driver_sentences) or "No comparable raw factor data available."
+            result_rows = [
+                ["Intersecting Cells", selected_count, "cells"],
+                ["Mean Grade", stats["average_grade"], "grade"],
+                ["Grade 4–5 Cells", high_risk_count, "cells"],
+                ["Grade 4–5 Share", stats["high_risk_pct"], "%"],
+            ]
+            result_columns = ["Metric", "Value", "Unit"]
+            driver_columns = [
+                "Factor", "Category", "Selection Mean", "Region Mean", "Unit",
+                "Selection Grade 4–5 (%)", "Region Grade 4–5 (%)", "Diff (%p)",
+            ]
+            material_question = f"{region} custom selection spatial overlay analysis"
+            material_queries = [
+                f"GPKG spatial intersection · {self.layer} · {selected_metric['grade_column']}",
+                "DuckDB raw factor join · selected cells vs. region baseline",
+            ]
+        else:
+            average_text = (
+                f"평균 등급은 {stats['average_grade']:.2f}등급이며, "
+                if stats["average_grade"] is not None
+                else ""
+            )
+            summary = (
+                f"선택 영역은 실제 GPKG 격자 {selected_count:,}개와 교차합니다. "
+                f"{average_text}4·5등급은 {high_risk_count:,}개({stats['high_risk_pct']:.1f}%)입니다."
+            )
+            driver_sentences = []
+            for driver in drivers[:3]:
+                unit = driver["unit"]
+                sentence = (
+                    f"{driver['factor']} 원자료 평균 {driver['selected_mean']:.2f}{unit}"
+                    f"(지역 전체 평균 {driver['region_mean']:.2f}{unit})이며, "
+                    f"4·5등급 비율은 지역보다 {driver['difference_pct_point']:.1f}%p 높습니다"
+                )
+                if driver["high_risk_range"]:
+                    low, high = driver["high_risk_range"]
+                    sentence += f". 실제 4·5등급 원자료 범위는 {low:.2f}~{high:.2f}{unit}입니다"
+                driver_sentences.append(sentence + ".")
+            analysis_narrative = " ".join(driver_sentences) or "비교 가능한 요인 원자료가 없습니다."
+            result_rows = [
+                ["교차 격자", selected_count, "개"],
+                ["평균 등급", stats["average_grade"], "등급"],
+                ["4·5등급 격자", high_risk_count, "개"],
+                ["4·5등급 비율", stats["high_risk_pct"], "%"],
+            ]
+            result_columns = ["지표", "값", "단위"]
+            driver_columns = [
+                "요인", "분류", "선택 평균", "지역 평균", "단위",
+                "선택 4·5등급(%)", "지역 4·5등급(%)", "차이(%p)",
+            ]
+            material_question = f"{region} 사용자 선택 영역 공간 중첩 분석"
+            material_queries = [
+                f"GPKG 공간교차 · {self.layer} · {selected_metric['grade_column']}",
+                "DuckDB 원자료 격자 ID 결합 · 선택 격자와 지역 전체 요인 비교",
+            ]
         driver_rows = [[
             item["factor"], item["group"], item["selected_mean"], item["region_mean"],
             item["unit"], item["selected_high_risk_pct"], item["region_high_risk_pct"],
@@ -962,23 +1335,14 @@ class SpatialService:
             "summary": summary,
             "analysis": {"narrative": analysis_narrative, "drivers": drivers},
             "report_material": {
-                "question": f"{region} 사용자 선택 영역 공간 중첩 분석",
+                "question": material_question,
                 "answer": f"{summary} {analysis_narrative}",
                 "region": region,
                 "grounded": True,
-                "queries": [
-                    f"GPKG 공간교차 · {self.layer} · {selected_metric['grade_column']}",
-                    "DuckDB 원자료 격자 ID 결합 · 선택 격자와 지역 전체 요인 비교",
-                ],
+                "queries": material_queries,
                 "results": [
-                    {"columns": ["지표", "값", "단위"], "rows": result_rows},
-                    {
-                        "columns": [
-                            "요인", "분류", "선택 평균", "지역 평균", "단위",
-                            "선택 4·5등급(%)", "지역 4·5등급(%)", "차이(%p)",
-                        ],
-                        "rows": driver_rows,
-                    },
+                    {"columns": result_columns, "rows": result_rows},
+                    {"columns": driver_columns, "rows": driver_rows},
                 ],
             },
         }
@@ -1005,18 +1369,44 @@ class SpatialService:
             - float(area_a["stats"].get("high_risk_pct", 0)),
             1,
         )
-        if high_risk_difference > 0:
-            summary = (
-                f"B 영역의 고위험 비율이 A 영역보다 "
-                f"{high_risk_difference:.1f}%p 높습니다."
-            )
-        elif high_risk_difference < 0:
-            summary = (
-                f"A 영역의 고위험 비율이 B 영역보다 "
-                f"{abs(high_risk_difference):.1f}%p 높습니다."
-            )
+        if self._is_en:
+            if high_risk_difference > 0:
+                summary = (
+                    f"Area B's high-risk share is {high_risk_difference:.1f}%p higher than Area A."
+                )
+            elif high_risk_difference < 0:
+                summary = (
+                    f"Area A's high-risk share is {abs(high_risk_difference):.1f}%p higher than Area B."
+                )
+            else:
+                summary = "Area A and Area B have the same high-risk share."
+            material_question = "Custom Selection A/B Comparison"
+            material_queries = [
+                "GPKG ST_Intersects: Custom Selection Area A",
+                "GPKG ST_Intersects: Custom Selection Area B",
+            ]
+            material_columns = ["Area", "Cells", "Mean Grade", "Grade 4–5 (%)", "Unit"]
+            unit_label = "cells · grade · %"
         else:
-            summary = "A 영역과 B 영역의 고위험 비율이 같습니다."
+            if high_risk_difference > 0:
+                summary = (
+                    f"B 영역의 고위험 비율이 A 영역보다 "
+                    f"{high_risk_difference:.1f}%p 높습니다."
+                )
+            elif high_risk_difference < 0:
+                summary = (
+                    f"A 영역의 고위험 비율이 B 영역보다 "
+                    f"{abs(high_risk_difference):.1f}%p 높습니다."
+                )
+            else:
+                summary = "A 영역과 B 영역의 고위험 비율이 같습니다."
+            material_question = "사용자 선택 영역 A/B 비교"
+            material_queries = [
+                "GPKG ST_Intersects: 사용자 선택 영역 A",
+                "GPKG ST_Intersects: 사용자 선택 영역 B",
+            ]
+            material_columns = ["구분", "격자 수", "평균 등급", "4·5등급 비율", "단위"]
+            unit_label = "개·등급·%"
         return {
             "region": region,
             "metric": area_a["metric"],
@@ -1029,30 +1419,27 @@ class SpatialService:
             },
             "summary": summary,
             "report_material": {
-                "question": "사용자 선택 영역 A/B 비교",
+                "question": material_question,
                 "answer": summary,
                 "region": region,
                 "grounded": True,
-                "queries": [
-                    "GPKG ST_Intersects: 사용자 선택 영역 A",
-                    "GPKG ST_Intersects: 사용자 선택 영역 B",
-                ],
+                "queries": material_queries,
                 "results": [{
-                    "columns": ["구분", "격자 수", "평균 등급", "4·5등급 비율", "단위"],
+                    "columns": material_columns,
                     "rows": [
                         [
                             "A",
                             area_a["stats"]["selected_count"],
                             average_a,
                             area_a["stats"]["high_risk_pct"],
-                            "개·등급·%",
+                            unit_label,
                         ],
                         [
                             "B",
                             area_b["stats"]["selected_count"],
                             average_b,
                             area_b["stats"]["high_risk_pct"],
-                            "개·등급·%",
+                            unit_label,
                         ],
                     ],
                 }],
@@ -1082,9 +1469,17 @@ class SpatialService:
 
         selected_metric = self._metric(metric)
         if background not in {"satellite", "composite", "transparent"}:
-            raise ValueError(f"지원하지 않는 배경지도입니다: {background}")
+            raise ValueError(
+                f"Unsupported basemap background: {background}"
+                if self._is_en
+                else f"지원하지 않는 배경지도입니다: {background}"
+            )
         if extent not in {"region", "viewport", "selection"}:
-            raise ValueError(f"지원하지 않는 내보내기 범위입니다: {extent}")
+            raise ValueError(
+                f"Unsupported export extent: {extent}"
+                if self._is_en
+                else f"지원하지 않는 내보내기 범위입니다: {extent}"
+            )
         grade_column = selected_metric["grade_column"]
         base = pyogrio.read_dataframe(
             self.gpkg_path,
@@ -1100,13 +1495,25 @@ class SpatialService:
         )
         if extent != "region":
             if not geometry:
-                raise ValueError("특정부분 또는 선택격자를 저장하려면 지도 범위가 필요합니다.")
+                raise ValueError(
+                    "A map geometry is required to export viewport or selection extent."
+                    if self._is_en
+                    else "특정부분 또는 선택격자를 저장하려면 지도 범위가 필요합니다."
+                )
             try:
                 area = shape(geometry)
             except Exception as error:
-                raise ValueError("내보내기 범위 GeoJSON이 올바르지 않습니다.") from error
+                raise ValueError(
+                    "Invalid export extent GeoJSON."
+                    if self._is_en
+                    else "내보내기 범위 GeoJSON이 올바르지 않습니다."
+                ) from error
             if area.geom_type not in {"Polygon", "MultiPolygon"} or area.is_empty:
-                raise ValueError("내보내기 범위는 Polygon 또는 MultiPolygon이어야 합니다.")
+                raise ValueError(
+                    "Export extent must be a Polygon or MultiPolygon."
+                    if self._is_en
+                    else "내보내기 범위는 Polygon 또는 MultiPolygon이어야 합니다."
+                )
             projected = gpd.GeoSeries([area], crs="EPSG:4326").to_crs(base.crs).iloc[0]
             base = base.loc[base.geometry.intersects(projected)].copy()
             selected = selected.loc[selected.geometry.intersects(projected)].copy()
@@ -1114,27 +1521,48 @@ class SpatialService:
         export_root = self.export_root
         if owner_id:
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", owner_id):
-                raise ValueError("올바르지 않은 사용자 ID입니다.")
+                raise ValueError(
+                    "Invalid user ID." if self._is_en else "올바르지 않은 사용자 ID입니다."
+                )
             export_root = export_root / owner_id
         export_root.mkdir(parents=True, exist_ok=True)
-        grade_label = "·".join(grades) + "등급" if grades else "전체 등급"
-        caption = f"{region} {selected_metric['label']} {grade_label} 공간분석"
-        extent_labels = {"region": "전체", "viewport": "특정부분", "selection": "선택격자"}
-        background_labels = {"satellite": "위성", "composite": "종합지도", "transparent": "투명"}
+        if self._is_en:
+            grade_label = f"Grades {', '.join(grades)}" if grades else "All Grades"
+            caption = f"{region} · {selected_metric['label']} · {grade_label}"
+            extent_labels = {
+                "region": "Full Region",
+                "viewport": "Viewport",
+                "selection": "Selected Cells",
+            }
+            background_labels = {
+                "satellite": "Satellite",
+                "composite": "Composite Map",
+                "transparent": "Transparent",
+            }
+        else:
+            grade_label = "·".join(grades) + "등급" if grades else "전체 등급"
+            caption = f"{region} {selected_metric['label']} {grade_label} 공간분석"
+            extent_labels = {"region": "전체", "viewport": "특정부분", "selection": "선택격자"}
+            background_labels = {"satellite": "위성", "composite": "종합지도", "transparent": "투명"}
         if extent != "region" or background != "transparent":
-            caption += f" · {extent_labels[extent]} · {background_labels[background]} 배경"
+            caption += f" · {extent_labels[extent]} · {background_labels[background]}" + (
+                "" if self._is_en else " 배경"
+            )
         slug = re.sub(r"[^\w가-힣-]+", "_", caption).strip("_")[:90]
         image_id = f"{slug}_{uuid.uuid4().hex[:8]}"
         image_path = export_root / f"{image_id}.png"
 
-        user_fonts = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Fonts"
-        font_path = next((path for path in (
-            MAP_FONT_CANDIDATES[0],
-            user_fonts / "PretendardGOV-Regular.otf",
-            user_fonts / "Pretendard-Regular.otf",
-            *MAP_FONT_CANDIDATES[1:],
-        ) if path.is_file()), None)
-        font = FontProperties(fname=font_path) if font_path else FontProperties()
+        if self.locale == "ko":
+            user_fonts = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Fonts"
+            font_path = next((path for path in (
+                MAP_FONT_CANDIDATES[0],
+                user_fonts / "PretendardGOV-Regular.otf",
+                user_fonts / "Pretendard-Regular.otf",
+                *MAP_FONT_CANDIDATES[1:],
+            ) if path.is_file()), None)
+            font = FontProperties(fname=font_path) if font_path else FontProperties()
+        else:
+            font = FontProperties()
         colors = {"1": "#004000", "2": "#00ff00", "3": "#ffff00", "4": "#ff8040", "5": "#ff0000"}
         transparent = background == "transparent"
         figure, axis = plt.subplots(figsize=(10, 7), dpi=180)
@@ -1165,6 +1593,7 @@ class SpatialService:
                 linewidth=0.3,
                 alpha=0.88,
             )
+        vector_backdrop = False
         if background != "transparent" and not plot_base.empty:
             try:
                 import contextily as ctx
@@ -1176,25 +1605,65 @@ class SpatialService:
                 )
                 ctx.add_basemap(axis, source=source, crs="EPSG:3857", attribution=False)
             except Exception as error:
-                plt.close(figure)
-                raise ValueError(f"배경지도 타일을 불러오지 못했습니다: {error}") from error
+                if isinstance(error, ImportError) or self._is_en or self.engine_factory is not None:
+                    vector_backdrop = True
+                else:
+                    plt.close(figure)
+                    raise ValueError(f"배경지도 타일을 불러오지 못했습니다: {error}") from error
+        elif background != "transparent":
+            vector_backdrop = True
+
         axis.set_title(caption, fontproperties=font, fontsize=17, fontweight="bold", pad=18)
+        footer_text = (
+            f"{len(selected):,} grid cells displayed · GPKG {grade_column}"
+            if self._is_en
+            else f"표시 격자 {len(selected):,}개 · 실제 GPKG {grade_column} 기준"
+        )
         axis.text(
             0,
             -0.03,
-            f"표시 격자 {len(selected):,}개 · 실제 GPKG {grade_column} 기준",
+            footer_text,
             transform=axis.transAxes,
             fontproperties=font,
             fontsize=9,
             color="#5d7185",
         )
-        axis.axis("off")
+        if vector_backdrop:
+            backdrop_color = "#162231" if background == "satellite" else "#eef4fa"
+            grid_color = "#293a50" if background == "satellite" else "#cbd8e6"
+            frame_color = "#475569" if background == "satellite" else "#94a3b8"
+            axis.set_facecolor(backdrop_color)
+            axis.set_axisbelow(True)
+            axis.grid(True, color=grid_color, linestyle="--", linewidth=0.5, alpha=0.8)
+            for spine in axis.spines.values():
+                spine.set_visible(True)
+                spine.set_edgecolor(frame_color)
+                spine.set_linewidth(1.0)
+            axis.tick_params(
+                axis="both",
+                which="both",
+                bottom=False,
+                left=False,
+                labelbottom=False,
+                labelleft=False,
+            )
+        else:
+            axis.axis("off")
+
         legend_grades = grades or ["1", "2", "3", "4", "5"]
-        handles = [Patch(facecolor=colors[grade], label=f"{grade}등급") for grade in legend_grades]
+        handles = [
+            Patch(
+                facecolor=colors[grade],
+                label=f"Grade {grade}" if self._is_en else f"{grade}등급",
+            )
+            for grade in legend_grades
+        ]
         axis.legend(
             handles=handles,
             loc="lower right",
             frameon=True,
+            facecolor="#ffffff",
+            framealpha=0.92,
             prop=font,
             title=selected_metric["label"],
             title_fontproperties=font,
@@ -1237,11 +1706,17 @@ class SpatialService:
         import pyogrio
 
         if not files:
-            raise ValueError("업로드할 Shapefile을 선택해주세요.")
-        allowed = {".shp", ".shx", ".dbf", ".prj", ".cpg"}
+            raise ValueError(
+                "Please select a Shapefile or GeoJSON file to upload."
+                if self._is_en
+                else "업로드할 Shapefile을 선택해주세요."
+            )
+        allowed = {".shp", ".shx", ".dbf", ".prj", ".cpg", ".geojson", ".json"}
         layer_id = uuid.uuid4().hex[:12]
         if owner_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", owner_id):
-            raise ValueError("올바르지 않은 사용자 ID입니다.")
+            raise ValueError(
+                "Invalid user ID." if self._is_en else "올바르지 않은 사용자 ID입니다."
+            )
         annotation_root = self.annotation_root / owner_id if owner_id else self.annotation_root
         layer_dir = annotation_root / layer_id
         layer_dir.mkdir(parents=True, exist_ok=True)
@@ -1255,7 +1730,9 @@ class SpatialService:
                     ]
                     if sum(item.file_size for item in members) > 50 * 1024 * 1024:
                         raise ValueError(
-                            "압축 해제된 annotation 파일은 최대 50MB까지 업로드할 수 있습니다."
+                            "Uncompressed annotation files must be 50MB or smaller."
+                            if self._is_en
+                            else "압축 해제된 annotation 파일은 최대 50MB까지 업로드할 수 있습니다."
                         )
                     for item in members:
                         name = Path(item.filename).name
@@ -1263,29 +1740,79 @@ class SpatialService:
                             continue
                         (layer_dir / name).write_bytes(archive.read(item))
             except zipfile.BadZipFile as error:
-                raise ValueError("올바른 Shapefile ZIP이 아닙니다.") from error
+                raise ValueError(
+                    "Invalid ZIP archive." if self._is_en else "올바른 Shapefile ZIP이 아닙니다."
+                ) from error
         else:
             for raw_name, content in files:
                 name = Path(raw_name).name
                 if Path(name).suffix.lower() not in allowed:
-                    raise ValueError(f"지원하지 않는 Shapefile 구성 파일입니다: {name}")
+                    raise ValueError(
+                        f"Unsupported annotation file format: {name}"
+                        if self._is_en
+                        else f"지원하지 않는 Shapefile 구성 파일입니다: {name}"
+                    )
                 (layer_dir / name).write_bytes(content)
 
         shapefiles = [path for path in layer_dir.iterdir() if path.suffix.lower() == ".shp"]
-        if len(shapefiles) != 1:
-            raise ValueError("하나의 .shp와 같은 이름의 .shx·.dbf·.prj 파일이 필요합니다.")
-        shapefile = shapefiles[0]
-        info = pyogrio.read_info(shapefile)
-        if int(info["features"]) > 5000:
-            raise ValueError("annotation 레이어는 최대 5,000개 피처까지 업로드할 수 있습니다.")
-        frame = pyogrio.read_dataframe(shapefile)
+        geojsons = [
+            path
+            for path in layer_dir.iterdir()
+            if path.suffix.lower() in {".geojson", ".json"}
+        ]
+        if len(shapefiles) == 1:
+            source_file = shapefiles[0]
+            is_geojson = False
+        elif not shapefiles and len(geojsons) == 1:
+            source_file = geojsons[0]
+            is_geojson = True
+        else:
+            raise ValueError(
+                "Upload either a single GeoJSON (.geojson/.json) or one .shp with matching .shx/.dbf/.prj files."
+                if self._is_en
+                else "하나의 .shp와 같은 이름의 .shx·.dbf·.prj 파일이 필요합니다."
+            )
+
+        try:
+            info = pyogrio.read_info(source_file)
+            if int(info["features"]) > 5000:
+                raise ValueError(
+                    "Annotation layers can contain at most 5,000 features."
+                    if self._is_en
+                    else "annotation 레이어는 최대 5,000개 피처까지 업로드할 수 있습니다."
+                )
+            frame = pyogrio.read_dataframe(source_file)
+        except ValueError:
+            raise
+        except Exception as error:
+            raise ValueError(
+                f"Failed to read annotation file: {error}"
+                if self._is_en
+                else f"annotation 파일을 읽지 못했습니다: {error}"
+            ) from error
+
         if frame.crs is None:
-            raise ValueError("좌표계 확인을 위해 .prj 파일을 함께 업로드해주세요.")
+            if is_geojson:
+                frame = frame.set_crs(4326)
+            else:
+                raise ValueError(
+                    "Please include a .prj file to identify the CRS."
+                    if self._is_en
+                    else "좌표계 확인을 위해 .prj 파일을 함께 업로드해주세요."
+                )
         frame = frame[frame.geometry.notna()].to_crs(4326)
         columns = [column for column in frame.columns if column != frame.geometry.name]
         if not columns:
-            raise ValueError("annotation으로 사용할 속성 컬럼이 없습니다.")
-        priorities = ["ADM_NM", "SGG_NM", "SD_NM", "지역명", "NAME", "name"]
+            if is_geojson:
+                frame["name"] = [f"Feature {idx + 1}" for idx in range(len(frame))]
+                columns = ["name"]
+            else:
+                raise ValueError(
+                    "Annotation layer has no attribute columns."
+                    if self._is_en
+                    else "annotation으로 사용할 속성 컬럼이 없습니다."
+                )
+        priorities = ["ADM_NM", "SGG_NM", "SD_NM", "지역명", "NAME", "name", "label", "title"]
         suggested = next((column for column in priorities if column in columns), columns[0])
         geojson = json.loads(frame.to_json(drop_id=True, na="null"))
         (layer_dir / "layer.geojson").write_text(
@@ -1295,10 +1822,10 @@ class SpatialService:
         geometry_types = sorted(set(frame.geom_type.dropna().astype(str)))
         return {
             "id": layer_id,
-            "name": shapefile.stem,
+            "name": source_file.stem,
             "feature_count": int(len(frame)),
             "geometry_type": ", ".join(geometry_types),
-            "source_crs": str(info["crs"]),
+            "source_crs": str(info.get("crs") or frame.crs or "EPSG:4326"),
             "display_crs": "EPSG:4326",
             "columns": columns,
             "suggested_label_field": suggested,
@@ -1307,32 +1834,57 @@ class SpatialService:
 
 
 class _SelectionScopedEngine:
-    def __init__(self, engine, selection_id: str, ftr_ids: list[str]):
+    def __init__(self, engine, selection_id: str, ftr_ids: list[str], locale: str = "ko"):
         self.engine = engine
         self.selection_id = str(selection_id)
         self.table_name = "selected_grid"
+        self.locale = locale
+        self._is_en = locale == "en"
         self.ftr_ids = list(dict.fromkeys(str(value) for value in ftr_ids))
         if not self.ftr_ids:
-            raise ValueError("선택 영역에 교차하는 격자가 없습니다.")
+            raise ValueError(
+                "No grid cells intersect the selected area."
+                if self._is_en
+                else "선택 영역에 교차하는 격자가 없습니다."
+            )
         register = getattr(self.engine, "register_selection", None)
         if register is None:
-            raise ValueError("선택 영역 조회를 지원하지 않는 데이터 엔진입니다.")
+            raise ValueError(
+                "Query engine does not support spatial selection."
+                if self._is_en
+                else "선택 영역 조회를 지원하지 않는 데이터 엔진입니다."
+            )
         register(self.ftr_ids)
 
     def validate(self, sql: str) -> str:
         cleaned = self.engine.validate(sql)
         if self.selection_id and self.selection_id in cleaned:
             raise ValueError(
-                "선택 영역 ID는 데이터 값이 아닙니다. 선택 격자는 selected_grid를 사용하세요."
+                "Selection ID is not a data value. Query selected_grid for selected cells."
+                if self._is_en
+                else "선택 영역 ID는 데이터 값이 아닙니다. 선택 격자는 selected_grid를 사용하세요."
             )
         if re.search(r"\bselection_scope_", cleaned, re.IGNORECASE):
-            raise ValueError("이전 선택 영역 테이블명 대신 selected_grid를 사용하세요.")
+            raise ValueError(
+                "Use selected_grid instead of legacy selection_scope_ table names."
+                if self._is_en
+                else "이전 선택 영역 테이블명 대신 selected_grid를 사용하세요."
+            )
         return cleaned
 
     def run(self, sql: str, limit: int = 200):
         return self.engine.run(self.validate(sql), limit=limit)
 
     def schema_doc(self) -> str:
+        if self._is_en:
+            return (
+                self.engine.schema_doc()
+                + f"\n\nAdditional table: selected_grid ({len(self.ftr_ids):,} rows)\n"
+                "selected_grid contains only the user-selected grid cells. "
+                "Use the base grid table for regional baselines or comparison groups.\n"
+                "Query selected_grid for the selected area, and query both selected_grid and grid "
+                "when comparing the selection against the region."
+            )
         return (
             self.engine.schema_doc()
             + f"\n\n추가 테이블: selected_grid ({len(self.ftr_ids):,}행)\n"
@@ -1350,13 +1902,21 @@ class QueryService:
         re.IGNORECASE,
     )
 
-    def __init__(self, engine_factory=None, ask_fn=None):
+    def __init__(self, engine_factory=None, ask_fn=None, locale: str = "ko"):
         if engine_factory is None or ask_fn is None:
             default_engine, _, default_ask = _load_agent_modules()
             engine_factory = engine_factory or default_engine
             ask_fn = ask_fn or default_ask
         self.engine_factory = engine_factory
         self.ask_fn = ask_fn
+        self.locale = locale
+        self._is_en = locale == "en"
+        self._risk_grade = "risk_index_grade" if self._is_en else self.RISK_GRADE
+        self._grade_metrics = SPATIAL_GRADE_METRICS_EN if self._is_en else SPATIAL_GRADE_METRICS
+        self._factor_groups = SPATIAL_FACTOR_GROUPS_EN if self._is_en else SPATIAL_FACTOR_GROUPS
+        self._factor_units = SPATIAL_FACTOR_UNITS_EN if self._is_en else SPATIAL_FACTOR_UNITS
+        self._raw_suffix = "_raw" if self._is_en else "_원자료"
+        self._grade_suffix = "_grade" if self._is_en else "_등급"
 
     def _with_engine(self, operation):
         engine = self.engine_factory()
@@ -1392,11 +1952,10 @@ class QueryService:
             for sql in queries
         )
 
-    @staticmethod
-    def _selection_metric_label(selection: dict) -> str:
+    def _selection_metric_label(self, selection: dict) -> str:
         metric_id = str(selection.get("metric") or "overall")
         metric = next(
-            (item for item in SPATIAL_GRADE_METRICS if item["id"] == metric_id),
+            (item for item in self._grade_metrics if item["id"] == metric_id),
             None,
         )
         return str(metric["label"] if metric else metric_id)
@@ -1421,9 +1980,9 @@ class QueryService:
         inspected = [
             column
             for column in available
-            if column in {"FTR_IDN", "SD_NM", "SGG_NM", "ADM_NM", self.RISK_GRADE}
-            or column.endswith("_원자료")
-            or column.endswith("_등급")
+            if column in {"FTR_IDN", "SD_NM", "SGG_NM", "ADM_NM", self._risk_grade}
+            or column.endswith(self._raw_suffix)
+            or column.endswith(self._grade_suffix)
         ]
         where = f" WHERE {self._region_where(region)}" if region else ""
         statements = []
@@ -1432,7 +1991,7 @@ class QueryService:
             invalid = (
                 f'SUM(CASE WHEN "{column}" IS NOT NULL AND '
                 f'TRY_CAST("{column}" AS DOUBLE) NOT BETWEEN 1 AND 5 THEN 1 ELSE 0 END)'
-                if column.endswith("_등급")
+                if column.endswith(self._grade_suffix)
                 else "0"
             )
             statements.append(
@@ -1447,26 +2006,37 @@ class QueryService:
         for column, total, missing, invalid in quality_rows:
             total_count = int(total or 0)
             missing_count = int(missing or 0)
+            col_name = str(column)
+            if self._is_en:
+                unit = (
+                    self._factor_units.get(col_name[: -len(self._raw_suffix)], "unlisted")
+                    if col_name.endswith(self._raw_suffix)
+                    else "grade" if col_name.endswith(self._grade_suffix) else None
+                )
+            else:
+                unit = (
+                    SPATIAL_FACTOR_UNITS.get(col_name[:-4], "단위 미기재")
+                    if col_name.endswith("_원자료")
+                    else "등급" if col_name.endswith("_등급") else None
+                )
             columns.append({
-                "name": str(column),
+                "name": col_name,
                 "total_count": total_count,
                 "missing_count": missing_count,
                 "missing_pct": round(missing_count * 100 / total_count, 1) if total_count else 0.0,
                 "invalid_count": int(invalid or 0),
-                "unit": (
-                    SPATIAL_FACTOR_UNITS.get(str(column)[:-4], "단위 미기재")
-                    if str(column).endswith("_원자료")
-                    else "등급" if str(column).endswith("_등급") else None
-                ),
+                "unit": unit,
             })
         row_count = max((item["total_count"] for item in columns), default=0)
         temporal_columns = [
             column for column in available
             if re.search(r"(?:연도|년도|기준일|날짜|date|year|time)", column, re.IGNORECASE)
         ]
-        required_impact = {
-            "인구_원자료", "고령인구_원자료", "건물_원자료", "대피소_원자료",
-        }
+        required_impact = (
+            {"population_raw", "elderly_population_raw", "buildings_raw", "shelters_raw"}
+            if self._is_en
+            else {"인구_원자료", "고령인구_원자료", "건물_원자료", "대피소_원자료"}
+        )
         root = agent_root()
         source_paths = [
             root / "로우데이터 및 표준화 및 등급자료(본평가_평가완료).xlsx",
@@ -1487,6 +2057,7 @@ class QueryService:
         signature = "|".join(
             f"{item['name']}:{item['size']}:{item['modified_at']}" for item in sources
         )
+        unlisted_label = "unlisted" if self._is_en else "단위 미기재"
         return _json_safe({
             "region": region,
             "row_count": row_count,
@@ -1502,29 +2073,49 @@ class QueryService:
                 "missing_cells": sum(item["missing_count"] for item in columns),
                 "invalid_grade_cells": sum(item["invalid_count"] for item in columns),
                 "unit_missing_columns": [
-                    item["name"] for item in columns if item["unit"] == "단위 미기재"
+                    item["name"] for item in columns if item["unit"] == unlisted_label
                 ],
             },
             "capabilities": {
                 "time_series": {
                     "supported": bool(temporal_columns),
                     "reason": (
-                        f"시간 컬럼 {', '.join(temporal_columns)}을 사용할 수 있습니다."
-                        if temporal_columns
-                        else "현재 원자료에 연도·기준일 등 시간 컬럼이 없습니다."
+                        (
+                            f"Temporal columns available: {', '.join(temporal_columns)}."
+                            if temporal_columns
+                            else "No temporal columns (year/date) are present in the current dataset."
+                        )
+                        if self._is_en
+                        else (
+                            f"시간 컬럼 {', '.join(temporal_columns)}을 사용할 수 있습니다."
+                            if temporal_columns
+                            else "현재 원자료에 연도·기준일 등 시간 컬럼이 없습니다."
+                        )
                     ),
                     "columns": temporal_columns,
                 },
                 "spatial_impact": {
                     "supported": required_impact.issubset(set(available)),
-                    "reason": "인구·고령인구·건물·대피소 원자료 연결 상태",
+                    "reason": (
+                        "Population, elderly population, building, and shelter raw data readiness"
+                        if self._is_en
+                        else "인구·고령인구·건물·대피소 원자료 연결 상태"
+                    ),
                 },
                 "scheduled_monitoring": {
                     "supported": bool(temporal_columns),
                     "reason": (
-                        "버전별 변화 감시를 구성할 수 있습니다."
-                        if temporal_columns
-                        else "정기 변화 알림에는 최소 2개 시점의 데이터가 필요합니다."
+                        (
+                            "Version-over-version change monitoring can be configured."
+                            if temporal_columns
+                            else "Scheduled change alerts require at least two time periods."
+                        )
+                        if self._is_en
+                        else (
+                            "버전별 변화 감시를 구성할 수 있습니다."
+                            if temporal_columns
+                            else "정기 변화 알림에는 최소 2개 시점의 데이터가 필요합니다."
+                        )
                     ),
                 },
             },
@@ -1573,8 +2164,7 @@ class QueryService:
             ]
         )
 
-    @staticmethod
-    def _mcp_dataset_fields(engine) -> list[tuple[str, str]]:
+    def _mcp_dataset_fields(self, engine) -> list[tuple[str, str]]:
         _, schema_rows = engine.run(
             """
             SELECT column_name
@@ -1585,28 +2175,52 @@ class QueryService:
             limit=200,
         )
         available = {str(row[0]) for row in schema_rows}
-        grade_fields = [
-            ("위험성지수_등급", "종합 위험 (등급)"),
-            ("위해성지수_등급", "위해성 (등급)"),
-            ("노출성지수_등급", "노출성 (등급)"),
-            ("취약성지수(가중)_등급", "취약성·민감도 (등급)"),
-            ("취약성지수(저감)_등급", "취약성·저감능력 (등급)"),
-        ]
-        raw_fields = [
-            (
-                f"{factor}_원자료",
-                f"{factor} ({SPATIAL_FACTOR_UNITS.get(factor, '단위 미기재')})",
-            )
-            for factors in SPATIAL_FACTOR_GROUPS.values()
-            for factor in factors
-        ]
+        if self._is_en:
+            grade_fields = [
+                ("risk_index_grade", "Overall Risk (Grade)"),
+                ("hazard_index_grade", "Hazard (Grade)"),
+                ("exposure_index_grade", "Exposure (Grade)"),
+                ("sensitivity_index_grade", "Sensitivity (Grade)"),
+                ("reduction_index_grade", "Adaptive Capacity (Grade)"),
+            ]
+            raw_fields = [
+                (
+                    f"{factor}_raw",
+                    f"{SPATIAL_FACTOR_LABELS_EN.get(factor, factor)} "
+                    f"({self._factor_units.get(factor, 'unlisted')})",
+                )
+                for factors in self._factor_groups.values()
+                for factor in factors
+            ]
+            region_label = "Region"
+        else:
+            grade_fields = [
+                ("위험성지수_등급", "종합 위험 (등급)"),
+                ("위해성지수_등급", "위해성 (등급)"),
+                ("노출성지수_등급", "노출성 (등급)"),
+                ("취약성지수(가중)_등급", "취약성·민감도 (등급)"),
+                ("취약성지수(저감)_등급", "취약성·저감능력 (등급)"),
+            ]
+            raw_fields = [
+                (
+                    f"{factor}_원자료",
+                    f"{factor} ({SPATIAL_FACTOR_UNITS.get(factor, '단위 미기재')})",
+                )
+                for factors in SPATIAL_FACTOR_GROUPS.values()
+                for factor in factors
+            ]
+            region_label = "지역"
         selected_fields = [
             (source, label)
-            for source, label in [("ADM_NM", "지역"), *grade_fields, *raw_fields]
+            for source, label in [("ADM_NM", region_label), *grade_fields, *raw_fields]
             if source in available
         ]
         if not selected_fields or selected_fields[0][0] != "ADM_NM":
-            raise ValueError("MCP 원자료 확장에 필요한 지역 열이 없습니다.")
+            raise ValueError(
+                "Required region column is missing for MCP dataset expansion."
+                if self._is_en
+                else "MCP 원자료 확장에 필요한 지역 열이 없습니다."
+            )
         return selected_fields
 
     def _mcp_dataset(
@@ -1631,7 +2245,11 @@ class QueryService:
         if selection_ftr_ids:
             register = getattr(engine, "register_selection", None)
             if register is None:
-                raise ValueError("선택 영역 조회를 지원하지 않는 데이터 엔진입니다.")
+                raise ValueError(
+                    "Query engine does not support spatial selection."
+                    if self._is_en
+                    else "선택 영역 조회를 지원하지 않는 데이터 엔진입니다."
+                )
             register(list(selection_ftr_ids))
             source_table = "selected_grid"
             source_label = "duckdb_selected_grid"
@@ -1684,7 +2302,7 @@ class QueryService:
         scoped = " UNION ALL ".join(
             (
                 f"SELECT '{self._quote(region)}' AS region_label, "
-                f'TRY_CAST("{self.RISK_GRADE}" AS INTEGER) AS grade '
+                f'TRY_CAST("{self._risk_grade}" AS INTEGER) AS grade '
                 f"FROM grid WHERE {self._region_where(region)}"
             )
             for region in regions
@@ -1738,11 +2356,18 @@ class QueryService:
                 "pct": float(pct),
             })
         leader = max(summary, key=lambda item: item["high_risk_pct"], default=None)
-        answer = (
-            f"{leader['region']}의 4·5등급 비율이 {leader['high_risk_pct']:.1f}%로 가장 높습니다."
-            if leader
-            else "비교할 데이터가 없습니다."
-        )
+        if self._is_en:
+            answer = (
+                f"{leader['region']} has the highest Grade 4–5 share at {leader['high_risk_pct']:.1f}%."
+                if leader
+                else "No data available for comparison."
+            )
+        else:
+            answer = (
+                f"{leader['region']}의 4·5등급 비율이 {leader['high_risk_pct']:.1f}%로 가장 높습니다."
+                if leader
+                else "비교할 데이터가 없습니다."
+            )
         return _json_safe({
             "regions": regions,
             "summary": summary,
@@ -1790,9 +2415,31 @@ class QueryService:
         selected_metric_definition = str(
             (analysis_context or {}).get("metric_definition") or ""
         )
-        high_risk_ratio_intent = "비율" in question and (
-            "고위험" in question
-            or re.search(r"4\s*[·ㆍ,~～-]\s*5\s*등급", question) is not None
+        high_risk_ratio_intent = (
+            (
+                "비율" in question
+                and (
+                    "고위험" in question
+                    or re.search(r"4\s*[·ㆍ,~～-]\s*5\s*등급", question) is not None
+                )
+            )
+            or (
+                re.search(
+                    r"\b(?:ratio|rate|percentage|share|proportion)\b",
+                    question,
+                    re.IGNORECASE,
+                )
+                is not None
+                and (
+                    re.search(r"high[- ]?risk", question, re.IGNORECASE) is not None
+                    or re.search(
+                        r"grades?\s*4\s*(?:[,·&~\-]|and|to)\s*5",
+                        question,
+                        re.IGNORECASE,
+                    )
+                    is not None
+                )
+            )
         )
         if (
             selected_metric_definition in {"high_risk_ratio", "high_risk_share"}
@@ -1812,82 +2459,139 @@ class QueryService:
                 engine,
                 str(selection.get("id") or "selection"),
                 selected_ftr_ids,
+                locale=self.locale,
             )
             if selection
             else engine
         )
         prompt = question
-        if scope == "selected_region" and region:
-            prompt = (
-                f"선택 지역은 '{region}'입니다. 비교를 명시적으로 요청하지 않은 경우 "
-                f"모든 SQL을 이 지역으로 제한하세요.\n질문: {question}"
-            )
-        if analysis_context:
-            context_lines = ["구조화된 분석 상태(현재 질문에도 유지):"]
-            context_region = analysis_context.get("region")
-            if context_region:
-                context_lines.append(f"- 기준 지역: {context_region}")
-            grades = analysis_context.get("grades") or []
-            if grades:
-                context_lines.append(
-                    f"- 위험성지수 {', '.join(grades)}등급만 SQL 조건에 적용"
-                )
-            comparisons = analysis_context.get("comparison_regions") or []
-            if comparisons:
-                context_lines.append(f"- 비교 지역: {', '.join(comparisons)}")
-            if selection:
-                selection_grades = selection.get("grades") or []
-                context_lines.append(
-                    f"- 사용자 선택 영역 활성화 · 평가항목 "
-                    f"{self._selection_metric_label(selection)} · "
-                    f"교차 격자 {len(selected_ftr_ids):,}개"
-                )
-                if selection_grades:
-                    context_lines.append(
-                        f"- 공간 선택 당시 등급: {', '.join(selection_grades)}등급"
-                    )
-                context_lines.append(
-                    "- 이 영역·선택 영역은 selected_grid, 지역 전체·비교 기준은 "
-                    "grid를 사용하고 현재 지역 조건을 반드시 적용. "
-                    "선택 영역 ID를 SQL 조건으로 사용하지 말 것"
-                )
-            prompt = "\n".join(context_lines) + "\n\n" + prompt
-        recent_history = (history or [])[-6:]
-        if recent_history:
-            lines = []
-            for item in recent_history:
-                role = "사용자" if item.get("role") == "user" else "어시스턴트"
-                content = str(item.get("content", "")).strip()[:1000]
-                if content:
-                    lines.append(f"{role}: {content}")
-            if lines:
+        if self._is_en:
+            if scope == "selected_region" and region:
                 prompt = (
-                    "최근 대화 맥락(지시어 해석에만 사용):\n"
-                    + "\n".join(lines)
-                    + "\n이전 답변의 수치를 재사용하지 말고, "
-                    "현재 질문은 새 SQL 조회로 검증하세요.\n\n"
-                    + prompt
+                    f"Selected region: '{region}'. Restrict all SQL queries to this region "
+                    f"unless a comparison is explicitly requested.\nQuestion: {question}"
                 )
-        prompt = (
-            "데이터 설명 원칙:\n"
-            "- 결과 원인을 설명할 때 *_표준화 값을 주 설명으로 쓰지 말고, "
-            "같은 요인의 *_원자료 값을 주 설명으로 조회하세요. 표준화 값은 보조 근거로만 쓰세요.\n"
-            "- 원자료 값은 평균·중앙값·최댓값 등 집계 방식을 밝히고, 반드시 비교 기준값도 "
-            "같은 SQL 또는 추가 SQL로 조회해 함께 제시하세요. 기준은 선택 지역 전체 또는 "
-            "비교 집단의 평균·중앙값을 우선 사용하세요.\n"
-            "- 등급 경계를 설명하려면 등급별 원자료 MIN/MAX를 조회하고 'DB 관측 경계'라고 "
-            "표시하세요. 제공 자료에 없는 공식 임계값이나 법정 기준을 추정하지 마세요.\n"
-            "- 확인된 원자료 단위: 강우는 mm/h, 강풍은 m/s, 파랑·해일은 m, "
-            "해수면 상승은 mm/yr, 인구·고령인구는 명, 건물·도로·양식장·농경지·"
-            "산업단지·발전시설·공항·어항·항만·시설재배·침수면적·지하·반지하·문화재는 m²입니다.\n"
-            "- 저감능력 단위: 대피소는 인구 1명당 수용인원(명), 재난재해관리기금은 "
-            "인구 1명당 관리기금액(원), 공무원수는 인구 1만 명당 공무원 수(명), "
-            "지역자율방재단은 인구 1만 명당 방재단 수(명), 시민안전보험은 원입니다.\n"
-            "- 위험시설물·급경사지·침식지역은 등급(범주형)입니다. 기준표에 없는 "
-            "원자료만 '단위 미기재'라고 표시하고 임의로 추정하지 마세요. 격자 수는 개, "
-            "비율은 %, 표준화 값은 무단위, 등급은 1~5등급으로 표기하세요.\n\n"
-            + prompt
-        )
+            if analysis_context:
+                context_lines = ["Structured analysis context (keep for current question):"]
+                context_region = analysis_context.get("region")
+                if context_region:
+                    context_lines.append(f"- Region: {context_region}")
+                grades = analysis_context.get("grades") or []
+                if grades:
+                    context_lines.append(
+                        f"- Restrict SQL to overall risk grades: {', '.join(grades)}"
+                    )
+                comparisons = analysis_context.get("comparison_regions") or []
+                if comparisons:
+                    context_lines.append(f"- Comparison regions: {', '.join(comparisons)}")
+                if selection:
+                    selection_grades = selection.get("grades") or []
+                    context_lines.append(
+                        f"- Active user selection · metric {self._selection_metric_label(selection)} · "
+                        f"{len(selected_ftr_ids):,} cells"
+                    )
+                    if selection_grades:
+                        context_lines.append(
+                            f"- Selection grades: {', '.join(selection_grades)}"
+                        )
+                    context_lines.append(
+                        "- Query selected_grid for the selected cells and grid (scoped by region) "
+                        "for baseline comparisons. Never use the selection ID in SQL predicates."
+                    )
+                prompt = "\n".join(context_lines) + "\n\n" + prompt
+            recent_history = (history or [])[-6:]
+            if recent_history:
+                lines = []
+                for item in recent_history:
+                    role = "User" if item.get("role") == "user" else "Assistant"
+                    content = str(item.get("content", "")).strip()[:1000]
+                    if content:
+                        lines.append(f"{role}: {content}")
+                if lines:
+                    prompt = (
+                        "Recent conversation context (for coreference only):\n"
+                        + "\n".join(lines)
+                        + "\nDo not reuse numbers from prior answers; verify with fresh SQL.\n\n"
+                        + prompt
+                    )
+            prompt = (
+                "Data explanation guidelines:\n"
+                "- Report raw factor values (*_raw) with units and regional baselines.\n"
+                "- State aggregation methods (mean, median, max, count) explicitly.\n\n"
+                + prompt
+            )
+        else:
+            if scope == "selected_region" and region:
+                prompt = (
+                    f"선택 지역은 '{region}'입니다. 비교를 명시적으로 요청하지 않은 경우 "
+                    f"모든 SQL을 이 지역으로 제한하세요.\n질문: {question}"
+                )
+            if analysis_context:
+                context_lines = ["구조화된 분석 상태(현재 질문에도 유지):"]
+                context_region = analysis_context.get("region")
+                if context_region:
+                    context_lines.append(f"- 기준 지역: {context_region}")
+                grades = analysis_context.get("grades") or []
+                if grades:
+                    context_lines.append(
+                        f"- 위험성지수 {', '.join(grades)}등급만 SQL 조건에 적용"
+                    )
+                comparisons = analysis_context.get("comparison_regions") or []
+                if comparisons:
+                    context_lines.append(f"- 비교 지역: {', '.join(comparisons)}")
+                if selection:
+                    selection_grades = selection.get("grades") or []
+                    context_lines.append(
+                        f"- 사용자 선택 영역 활성화 · 평가항목 "
+                        f"{self._selection_metric_label(selection)} · "
+                        f"교차 격자 {len(selected_ftr_ids):,}개"
+                    )
+                    if selection_grades:
+                        context_lines.append(
+                            f"- 공간 선택 당시 등급: {', '.join(selection_grades)}등급"
+                        )
+                    context_lines.append(
+                        "- 이 영역·선택 영역은 selected_grid, 지역 전체·비교 기준은 "
+                        "grid를 사용하고 현재 지역 조건을 반드시 적용. "
+                        "선택 영역 ID를 SQL 조건으로 사용하지 말 것"
+                    )
+                prompt = "\n".join(context_lines) + "\n\n" + prompt
+            recent_history = (history or [])[-6:]
+            if recent_history:
+                lines = []
+                for item in recent_history:
+                    role = "사용자" if item.get("role") == "user" else "어시스턴트"
+                    content = str(item.get("content", "")).strip()[:1000]
+                    if content:
+                        lines.append(f"{role}: {content}")
+                if lines:
+                    prompt = (
+                        "최근 대화 맥락(지시어 해석에만 사용):\n"
+                        + "\n".join(lines)
+                        + "\n이전 답변의 수치를 재사용하지 말고, "
+                        "현재 질문은 새 SQL 조회로 검증하세요.\n\n"
+                        + prompt
+                    )
+            prompt = (
+                "데이터 설명 원칙:\n"
+                "- 결과 원인을 설명할 때 *_표준화 값을 주 설명으로 쓰지 말고, "
+                "같은 요인의 *_원자료 값을 주 설명으로 조회하세요. 표준화 값은 보조 근거로만 쓰세요.\n"
+                "- 원자료 값은 평균·중앙값·최댓값 등 집계 방식을 밝히고, 반드시 비교 기준값도 "
+                "같은 SQL 또는 추가 SQL로 조회해 함께 제시하세요. 기준은 선택 지역 전체 또는 "
+                "비교 집단의 평균·중앙값을 우선 사용하세요.\n"
+                "- 등급 경계를 설명하려면 등급별 원자료 MIN/MAX를 조회하고 'DB 관측 경계'라고 "
+                "표시하세요. 제공 자료에 없는 공식 임계값이나 법정 기준을 추정하지 마세요.\n"
+                "- 확인된 원자료 단위: 강우는 mm/h, 강풍은 m/s, 파랑·해일은 m, "
+                "해수면 상승은 mm/yr, 인구·고령인구는 명, 건물·도로·양식장·농경지·"
+                "산업단지·발전시설·공항·어항·항만·시설재배·침수면적·지하·반지하·문화재는 m²입니다.\n"
+                "- 저감능력 단위: 대피소는 인구 1명당 수용인원(명), 재난재해관리기금은 "
+                "인구 1명당 관리기금액(원), 공무원수는 인구 1만 명당 공무원 수(명), "
+                "지역자율방재단은 인구 1만 명당 방재단 수(명), 시민안전보험은 원입니다.\n"
+                "- 위험시설물·급경사지·침식지역은 등급(범주형)입니다. 기준표에 없는 "
+                "원자료만 '단위 미기재'라고 표시하고 임의로 추정하지 마세요. 격자 수는 개, "
+                "비율은 %, 표준화 값은 무단위, 등급은 1~5등급으로 표기하세요.\n\n"
+                + prompt
+            )
         response = self.ask_fn(prompt, engine=query_engine)
         queries = (
             [query_engine.validate(sql) for sql in response.get("queries", [])]
@@ -1898,7 +2602,11 @@ class QueryService:
         if selection:
             uses_selection = self._uses_relation(queries, "selected_grid")
             needs_baseline = bool(
-                re.search(r"전체|비교|대비|기준", question)
+                re.search(
+                    r"전체|비교|대비|기준|\bentire\b|\ball\b|\bcompare\b|\bcomparison\b|\bbaseline\b|\boverall\b|\bvs\b",
+                    question,
+                    re.IGNORECASE,
+                )
                 or (analysis_context or {}).get("comparison_regions")
             )
             uses_baseline = self._uses_relation(queries, "grid")
@@ -1915,8 +2623,13 @@ class QueryService:
         answer = response.get("answer", "")
         if selection and not scope_valid:
             answer = (
-                "선택 영역과 지역 전체 등 비교 범위를 함께 조회하지 못해 "
-                "답변을 확정하지 않았습니다. 질문을 다시 실행해 주세요."
+                "Could not query both the selected area and the regional baseline together, "
+                "so the answer was withheld. Please run the question again."
+                if self._is_en
+                else (
+                    "선택 영역과 지역 전체 등 비교 범위를 함께 조회하지 못해 "
+                    "답변을 확정하지 않았습니다. 질문을 다시 실행해 주세요."
+                )
             )
         return _json_safe({
             "question": question,
@@ -1952,7 +2665,7 @@ class QueryService:
                            COUNT(*) AS high_risk_count
                     FROM grid
                     WHERE {where}
-                      AND TRY_CAST(\"{self.RISK_GRADE}\" AS INTEGER) IN (4, 5)
+                      AND TRY_CAST(\"{self._risk_grade}\" AS INTEGER) IN (4, 5)
                     GROUP BY ADM_NM
                 )
                 SELECT region,
@@ -1964,16 +2677,20 @@ class QueryService:
                 ORDER BY high_risk_pct DESC, region
                 LIMIT 5
             """.strip()
-            denominator_text = "상위 지역 전체 고위험 격자"
+            denominator_text = (
+                "total high-risk grid cells across the parent region"
+                if self._is_en
+                else "상위 지역 전체 고위험 격자"
+            )
         else:
             sql = f"""
                 SELECT ADM_NM AS region,
                        COUNT(*) FILTER (
-                           WHERE TRY_CAST(\"{self.RISK_GRADE}\" AS INTEGER) IN (4, 5)
+                           WHERE TRY_CAST(\"{self._risk_grade}\" AS INTEGER) IN (4, 5)
                        ) AS high_risk_count,
                        COUNT(*) AS total_count,
                        ROUND(COUNT(*) FILTER (
-                           WHERE TRY_CAST(\"{self.RISK_GRADE}\" AS INTEGER) IN (4, 5)
+                           WHERE TRY_CAST(\"{self._risk_grade}\" AS INTEGER) IN (4, 5)
                        ) * 100.0 / NULLIF(COUNT(*), 0), 1) AS high_risk_pct
                 FROM grid
                 WHERE {where}
@@ -1981,17 +2698,31 @@ class QueryService:
                 ORDER BY high_risk_pct DESC, region
                 LIMIT 5
             """.strip()
-            denominator_text = "해당 읍면동 전체 격자"
+            denominator_text = (
+                "total grid cells in each subregion"
+                if self._is_en
+                else "해당 읍면동 전체 격자"
+            )
         columns, rows = engine.run(sql)
-        definition = metric_definition(metric_id) or {"id": metric_id}
+        definition = metric_definition(metric_id, locale=self.locale) or {"id": metric_id}
         if rows:
             leader = rows[0]
-            answer = (
-                f"{leader[0]}의 고위험 비율이 {float(leader[3]):.1f}%로 가장 높습니다. "
-                f"분모는 {denominator_text}입니다."
-            )
+            if self._is_en:
+                answer = (
+                    f"{leader[0]} has the highest high-risk share at {float(leader[3]):.1f}%. "
+                    f"Denominator: {denominator_text}."
+                )
+            else:
+                answer = (
+                    f"{leader[0]}의 고위험 비율이 {float(leader[3]):.1f}%로 가장 높습니다. "
+                    f"분모는 {denominator_text}입니다."
+                )
         else:
-            answer = "조건에 해당하는 격자가 없습니다."
+            answer = (
+                "No grid cells match the criteria."
+                if self._is_en
+                else "조건에 해당하는 격자가 없습니다."
+            )
         return _json_safe({
             "question": question,
             "region": region,
@@ -2017,6 +2748,7 @@ class ReportManager:
         mcp_output_root: Path | str | None = None,
         on_update=None,
         should_cancel=None,
+        locale: str = "ko",
     ):
         if graph_factory is None:
             _, graph_factory, _ = _load_agent_modules()
@@ -2029,6 +2761,8 @@ class ReportManager:
         self.mcp_output_root = Path(mcp_output_root or MCP_OUTPUT_ROOT)
         self.on_update = on_update
         self.should_cancel = should_cancel
+        self.locale = locale
+        self._is_en = locale == "en"
         self.jobs: dict[str, dict] = {}
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report-job")
@@ -2200,14 +2934,30 @@ class ReportManager:
         if not materials or not raw_path:
             return
         path = Path(raw_path)
-        lines = ["", "## 대화에서 선택한 추가 분석", ""]
+        lines = [
+            "",
+            "## Additional Analysis from Conversation"
+            if self._is_en
+            else "## 대화에서 선택한 추가 분석",
+            "",
+        ]
         material_images = {}
         for index, material in enumerate(materials, 1):
             question = str(material.get("question", "")).strip()
             answer = str(material.get("answer", "")).strip()
-            lines += [f"### 추가 분석 {index}. {question}", ""]
+            lines += [
+                f"### Analysis {index}. {question}"
+                if self._is_en
+                else f"### 추가 분석 {index}. {question}",
+                "",
+            ]
             if material.get("region"):
-                lines += [f"**대상 지역:** {material['region']}", ""]
+                lines += [
+                    f"**Target Region:** {material['region']}"
+                    if self._is_en
+                    else f"**대상 지역:** {material['region']}",
+                    "",
+                ]
             lines += [answer, ""]
             spatial_image = material.get("spatial_image") or {}
             image_id = str(spatial_image.get("image_id", ""))
@@ -2325,7 +3075,128 @@ class ReportManager:
                 continue
             end = headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
             return heading, end
-        raise ValueError(f"보고서에서 '{requested}' 섹션을 찾을 수 없습니다.")
+        raise ValueError(
+            f"Section '{requested}' was not found in the report."
+            if self._is_en
+            else f"보고서에서 '{requested}' 섹션을 찾을 수 없습니다."
+        )
+
+    @classmethod
+    def _extract_unverified_numbers(
+        cls,
+        text: str,
+        stats: dict,
+        baseline_text: str | None = None,
+    ) -> list[str]:
+        allowed_vals: set[float] = {1.0, 2.0, 3.0, 4.0, 5.0}
+        for item in cls._flatten_stats(stats):
+            num = cls._number(item["value"])
+            if num is not None and math.isfinite(num):
+                allowed_vals.add(num)
+                allowed_vals.add(round(num, 1))
+                allowed_vals.add(round(num, 2))
+        for dist_key in ("위험성등급분포", "Risk Grade Distribution"):
+            dist = stats.get(dist_key)
+            if isinstance(dist, dict):
+                g4 = dist.get("4", dist.get(4, {}))
+                g5 = dist.get("5", dist.get(5, {}))
+                p4 = cls._number(g4.get("pct")) if isinstance(g4, dict) else None
+                p5 = cls._number(g5.get("pct")) if isinstance(g5, dict) else None
+                if p4 is not None and p5 is not None:
+                    allowed_vals.add(round(p4 + p5, 1))
+
+        def candidate_tokens(body: str) -> list[tuple[str, float]]:
+            tokens: list[tuple[str, float]] = []
+            in_code = False
+            for raw_line in body.splitlines():
+                line = raw_line.strip()
+                if line.startswith("```"):
+                    in_code = not in_code
+                    continue
+                if in_code or not line:
+                    continue
+                if line.startswith("#"):
+                    line = re.sub(r"^#+\s*(?:\d+(?:\.\d+)*\.?\s*)?", "", line)
+                line = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", line)
+                line = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", "", line)
+                for match in re.finditer(
+                    r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?",
+                    line,
+                ):
+                    leading = line[: match.start()]
+                    trailing = line[match.end() :]
+                    if (
+                        re.search(
+                            r"\bgrades?\s*(?:\d+(?:\.\d+)?\s*(?:[~～\-·,&]|to|and)\s*)*$",
+                            leading,
+                            re.IGNORECASE,
+                        )
+                        or re.match(r"\s*등급", trailing)
+                        or re.match(r"\s*[~～\-·]\s*\d+(?:\.\d+)?\s*등급", trailing)
+                        or re.match(r"\s*(?:[~～\-·]|to|and)\s*\d+(?:\.\d+)?\s*grades?\b", trailing, re.IGNORECASE)
+                        or re.match(r"\s*grades?\b", trailing, re.IGNORECASE)
+                    ):
+                        continue
+                    tokens.append((match.group(), float(match.group().replace(",", ""))))
+            return tokens
+
+        baseline_values = {val for _, val in candidate_tokens(baseline_text or "")}
+        bad: list[str] = []
+        for raw, val in candidate_tokens(text):
+            if baseline_text is not None and val in baseline_values:
+                continue
+            if not any(abs(val - allowed) < 1e-6 for allowed in allowed_vals):
+                if raw not in bad:
+                    bad.append(raw)
+        return bad
+
+    def _validate_edited_markdown(
+        self,
+        text: str,
+        validation_stats: dict,
+        region: str,
+        *,
+        baseline_text: str | None = None,
+        error_prefix: str = "부분 수정 검증 실패",
+    ) -> None:
+        try:
+            from coastal_agent.nodes.verify import (
+                allowed_numbers,
+                check_numbers,
+                check_region_names,
+                known_names,
+            )
+
+            allowed = allowed_numbers(validation_stats)
+            names = known_names(validation_stats, region)
+            if baseline_text is not None:
+                existing_bad_numbers = set(check_numbers(baseline_text, allowed))
+                existing_bad_regions = set(check_region_names(baseline_text, names))
+                bad_numbers = [
+                    value for value in check_numbers(text, allowed)
+                    if value not in existing_bad_numbers
+                ]
+                bad_regions = [
+                    value for value in check_region_names(text, names)
+                    if value not in existing_bad_regions
+                ]
+            else:
+                bad_numbers = check_numbers(text, allowed)
+                bad_regions = check_region_names(text, names)
+        except ImportError:
+            bad_numbers = self._extract_unverified_numbers(
+                text, validation_stats, baseline_text=baseline_text,
+            )
+            bad_regions = []
+
+        if bad_numbers or bad_regions:
+            if self._is_en:
+                issues = [f"unsupported number: {value}" for value in bad_numbers]
+                issues += [f"unverified region: {value}" for value in bad_regions]
+            else:
+                issues = [f"근거 없는 수치: {value}" for value in bad_numbers]
+                issues += [f"미확인 지역명: {value}" for value in bad_regions]
+            raise ValueError(f"{error_prefix} — " + ", ".join(issues))
 
     @staticmethod
     def _rewrite_section_with_llm(
@@ -2368,39 +3239,53 @@ class ReportManager:
         if record is None:
             raise KeyError(job_id)
         if record["status"] != "completed":
-            raise RuntimeError("완료된 보고서만 수정할 수 있습니다.")
+            raise RuntimeError(
+                "Only completed reports can be revised."
+                if self._is_en
+                else "완료된 보고서만 수정할 수 있습니다."
+            )
         source = self.file(job_id, "md")
         if source is None:
-            raise RuntimeError("수정할 Markdown 보고서가 없습니다.")
+            raise RuntimeError(
+                "No Markdown report found to revise."
+                if self._is_en
+                else "수정할 Markdown 보고서가 없습니다."
+            )
 
         markdown = source.read_text(encoding="utf-8")
         heading, end = self._find_section(markdown, section)
         current = markdown[heading.start():end].strip()
+        body_only = markdown[heading.end():end].strip()
         title = self._section_title(heading.group(2))
         evidence_stats = dict(record["result"].get("stats") or {})
         materials = record["options"].get("materials") or []
         evidence = {"stats": evidence_stats, "materials": materials}
-        rewritten = self.revision_fn(title, current, instruction, evidence).strip()
+        params = list(inspect.signature(self.revision_fn).parameters)
+        if params[:4] == ["markdown", "section_title", "body", "instruction"]:
+            rewritten = self.revision_fn(
+                markdown,
+                title,
+                body_only,
+                instruction,
+                stats=evidence_stats,
+                region=record["options"].get("region"),
+            ).strip()
+        else:
+            rewritten = self.revision_fn(title, current, instruction, evidence).strip()
         if not rewritten:
-            raise ValueError("수정된 섹션이 비어 있습니다.")
-
-        from coastal_agent.nodes.verify import (
-            allowed_numbers,
-            check_numbers,
-            check_region_names,
-            known_names,
-        )
+            raise ValueError(
+                "Revised section cannot be empty."
+                if self._is_en
+                else "수정된 섹션이 비어 있습니다."
+            )
 
         validation_stats = {**evidence_stats, "대화추가분석": materials}
-        bad_numbers = check_numbers(rewritten, allowed_numbers(validation_stats))
-        bad_regions = check_region_names(
+        self._validate_edited_markdown(
             rewritten,
-            known_names(validation_stats, record["options"].get("region") or "전국"),
+            validation_stats,
+            record["options"].get("region") or ("All Regions" if self._is_en else "전국"),
+            error_prefix="Section revision validation failed" if self._is_en else "부분 수정 검증 실패",
         )
-        if bad_numbers or bad_regions:
-            issues = [f"근거 없는 수치: {value}" for value in bad_numbers]
-            issues += [f"미확인 지역명: {value}" for value in bad_regions]
-            raise ValueError("부분 수정 검증 실패 — " + ", ".join(issues))
 
         replacement = f"{heading.group(1)} {heading.group(2)}\n\n{rewritten}\n\n"
         revised_markdown = markdown[:heading.start()] + replacement + markdown[end:]
@@ -2422,19 +3307,22 @@ class ReportManager:
         record["result"].pop("report_hwpx_path", None)
 
         if record["options"].get("make_hwpx", True):
-            from coastal_agent.nodes.convert import convert
+            try:
+                from coastal_agent.nodes.convert import convert
 
-            converted = convert({
-                "report_md_path": str(target),
-                "make_hwpx": True,
-                "figures": record["result"].get("figures", {}),
-                "errors": record["errors"],
-            })
-            record["result"]["report_hwpx_path"] = converted.get(
-                "report_hwpx_path",
-                "",
-            )
-            record["errors"] = converted.get("errors", record["errors"])
+                converted = convert({
+                    "report_md_path": str(target),
+                    "make_hwpx": True,
+                    "figures": record["result"].get("figures", {}),
+                    "errors": record["errors"],
+                })
+                record["result"]["report_hwpx_path"] = converted.get(
+                    "report_hwpx_path",
+                    "",
+                )
+                record["errors"] = converted.get("errors", record["errors"])
+            except ImportError:
+                pass
         return revision
 
     def save_content(self, job_id: str, markdown: str) -> dict:
@@ -2442,45 +3330,43 @@ class ReportManager:
         if record is None:
             raise KeyError(job_id)
         if record["status"] != "completed":
-            raise RuntimeError("완료된 보고서만 직접 편집할 수 있습니다.")
+            raise RuntimeError(
+                "Only completed reports can be edited directly."
+                if self._is_en
+                else "완료된 보고서만 직접 편집할 수 있습니다."
+            )
         source = self.file(job_id, "md")
         if source is None:
-            raise RuntimeError("편집할 Markdown 보고서가 없습니다.")
+            raise RuntimeError(
+                "No Markdown report found to edit."
+                if self._is_en
+                else "편집할 Markdown 보고서가 없습니다."
+            )
 
         revised_markdown = markdown.rstrip() + "\n"
         if not revised_markdown.strip():
-            raise ValueError("보고서 본문은 비워둘 수 없습니다.")
+            raise ValueError(
+                "Report content cannot be empty."
+                if self._is_en
+                else "보고서 본문은 비워둘 수 없습니다."
+            )
         current_markdown = source.read_text(encoding="utf-8")
         if revised_markdown == current_markdown:
-            raise ValueError("변경된 내용이 없습니다.")
-
-        from coastal_agent.nodes.verify import (
-            allowed_numbers,
-            check_numbers,
-            check_region_names,
-            known_names,
-        )
+            raise ValueError(
+                "No changes were made." if self._is_en else "변경된 내용이 없습니다."
+            )
 
         stats = {
             **dict(record["result"].get("stats") or {}),
             "대화추가분석": record["options"].get("materials") or [],
         }
-        allowed = allowed_numbers(stats)
-        names = known_names(stats, record["options"].get("region") or "전국")
-        existing_bad_numbers = set(check_numbers(current_markdown, allowed))
-        existing_bad_regions = set(check_region_names(current_markdown, names))
-        bad_numbers = [
-            value for value in check_numbers(revised_markdown, allowed)
-            if value not in existing_bad_numbers
-        ]
-        bad_regions = [
-            value for value in check_region_names(revised_markdown, names)
-            if value not in existing_bad_regions
-        ]
-        if bad_numbers or bad_regions:
-            issues = [f"근거 없는 수치: {value}" for value in bad_numbers]
-            issues += [f"미확인 지역명: {value}" for value in bad_regions]
-            raise ValueError("직접 편집 검증 실패 — " + ", ".join(issues))
+        self._validate_edited_markdown(
+            revised_markdown,
+            stats,
+            record["options"].get("region") or ("All Regions" if self._is_en else "전국"),
+            baseline_text=current_markdown,
+            error_prefix="Direct edit validation failed" if self._is_en else "직접 편집 검증 실패",
+        )
 
         revision_number = int(record["result"].get("revision_count", 0)) + 1
         base_name = re.sub(r"_v\d+$", "", source.stem)
@@ -2493,26 +3379,29 @@ class ReportManager:
         revision = {
             "revision": revision_number,
             "mode": "direct_edit",
-            "section": "전체 보고서",
+            "section": "Full Report" if self._is_en else "전체 보고서",
             "report_md_path": str(target),
         }
         record["result"].setdefault("revisions", []).append(revision)
         record["result"].pop("report_hwpx_path", None)
 
         if record["options"].get("make_hwpx", True):
-            from coastal_agent.nodes.convert import convert
+            try:
+                from coastal_agent.nodes.convert import convert
 
-            converted = convert({
-                "report_md_path": str(target),
-                "make_hwpx": True,
-                "figures": record["result"].get("figures", {}),
-                "errors": record["errors"],
-            })
-            record["result"]["report_hwpx_path"] = converted.get(
-                "report_hwpx_path",
-                "",
-            )
-            record["errors"] = converted.get("errors", record["errors"])
+                converted = convert({
+                    "report_md_path": str(target),
+                    "make_hwpx": True,
+                    "figures": record["result"].get("figures", {}),
+                    "errors": record["errors"],
+                })
+                record["result"]["report_hwpx_path"] = converted.get(
+                    "report_hwpx_path",
+                    "",
+                )
+                record["errors"] = converted.get("errors", record["errors"])
+            except ImportError:
+                pass
         return revision
 
     def run_edit(self, job_id: str, operation: str, payload: dict) -> dict:
@@ -2578,10 +3467,10 @@ class ReportManager:
                 in_code
                 or not line
                 or line.startswith(("#", "|", "![", "---"))
-                or re.match(r"^(작성일|기준일|생성일)\s*:", plain)
+                or re.match(r"^(작성일|기준일|생성일|Date|Generated|As of)\s*:", plain, re.IGNORECASE)
                 or re.fullmatch(r"\d+\.", plain)
                 or re.match(r"^-\s*\d+(?:\.\d+)+\s+", plain)
-                or plain.startswith(("<표 ", "<그림 "))
+                or plain.startswith(("<표 ", "<그림 ", "<Table ", "<Figure "))
             ):
                 continue
             plain = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", plain)
@@ -2608,7 +3497,10 @@ class ReportManager:
                     label = next(
                         (
                             child[key]
-                            for key in ("지역", "지역명", "시군구", "요인", "항목")
+                            for key in (
+                                "지역", "지역명", "시군구", "요인", "항목",
+                                "region_name", "region", "factor", "item", "name",
+                            )
                             if key in child
                         ),
                         index,
@@ -2633,16 +3525,32 @@ class ReportManager:
         sentence_numbers = set()
         number_pattern = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
         for match in re.finditer(number_pattern, sentence):
+            leading = sentence[:match.start()]
             trailing = sentence[match.end():]
             if (
-                re.match(r"\s*등급", trailing)
+                re.search(
+                    r"\bgrades?\s*(?:\d+(?:\.\d+)?\s*(?:[~～\-·,&]|to|and)\s*)*$",
+                    leading,
+                    re.IGNORECASE,
+                )
+                or re.match(r"\s*등급", trailing)
                 or re.match(r"\s*[~～-]\s*\d+(?:\.\d+)?\s*등급", trailing)
+                or re.match(
+                    r"\s*(?:[~～\-·]|to|and)\s*\d+(?:\.\d+)?\s*grades?\b",
+                    trailing,
+                    re.IGNORECASE,
+                )
+                or re.match(r"\s*grades?\b", trailing, re.IGNORECASE)
             ):
                 continue
             sentence_numbers.add(float(match.group().replace(",", "")))
         if (
             re.search(r"\d+\s*등급.*부터.*\d+\s*등급.*까지", sentence)
-            or ("표준화" in sentence and re.search(r"\d+\s*[~～-]\s*\d+", sentence))
+            or re.search(r"grades?\s*\d+.*\bto\b.*\d+", sentence, re.IGNORECASE)
+            or (
+                ("표준화" in sentence or "standardized" in sentence.lower())
+                and re.search(r"\d+\s*[~～-]\s*\d+", sentence)
+            )
         ):
             sentence_numbers.clear()
         if not sentence_numbers:
@@ -2656,6 +3564,7 @@ class ReportManager:
                 matches.append(item)
 
         explicit_matches = []
+        sentence_lower = sentence.lower()
         for item in matches:
             segments = str(item["path"]).split(".")[1:-1]
             subjects = [
@@ -2663,13 +3572,21 @@ class ReportManager:
                 for segment in segments
                 if not re.fullmatch(r"\d+(?:등급)?", segment)
             ]
-            if any(subject in sentence for subject in subjects):
+            if any(subject.lower() in sentence_lower for subject in subjects):
                 explicit_matches.append(item)
         if explicit_matches:
             matches = explicit_matches
 
-        if "고위험" in sentence and "비율" in sentence:
-            distribution = stats.get("위험성등급분포", {})
+        is_high_risk_pct = (
+            ("고위험" in sentence and "비율" in sentence)
+            or (
+                "high-risk" in sentence_lower
+                and any(tok in sentence_lower for tok in ("ratio", "share", "rate", "%", "percent"))
+            )
+        )
+        if is_high_risk_pct:
+            dist_key = "위험성등급분포" if "위험성등급분포" in stats else "Risk Grade Distribution"
+            distribution = stats.get(dist_key, {})
             grade_4 = distribution.get("4", distribution.get(4, {}))
             grade_5 = distribution.get("5", distribution.get(5, {}))
             pct_4 = cls._number(grade_4.get("pct")) if isinstance(grade_4, dict) else None
@@ -2678,7 +3595,7 @@ class ReportManager:
                 high_risk_pct = round(pct_4 + pct_5, 1)
                 if any(abs(high_risk_pct - target) < 1e-9 for target in sentence_numbers):
                     return [{
-                        "path": "위험성등급분포.4.pct + 위험성등급분포.5.pct",
+                        "path": f"{dist_key}.4.pct + {dist_key}.5.pct",
                         "value": high_risk_pct,
                     }]
         if len(matches) <= 1:
@@ -2696,17 +3613,22 @@ class ReportManager:
             "주요요인원자료": ("원자료", "실측치", "요인"),
             "요인원자료전체": ("원자료", "실측치", "요인"),
             "요인별등급분포": ("요인별", "요인 등급"),
+            "Data Overview": ("overview", "total", "grid", "cells", "missing", "unassessed"),
+            "Risk Grade Distribution": ("risk", "grade", "distribution", "overall"),
+            "Composite Grade Distribution": ("composite", "hazard", "exposure", "sensitivity", "adaptive"),
+            "Subregion Ranking": ("subregion", "ranking", "rank", "high-risk", "highest", "district", "neighborhood"),
         }
 
         def relevance(item: dict) -> int:
             path = item["path"]
             root = path.split(".", 1)[0]
             context = f"{section} {sentence}"
-            score = sum(4 for hint in root_hints.get(root, ()) if hint in context)
+            context_lower = context.lower()
+            score = sum(4 for hint in root_hints.get(root, ()) if hint in context_lower)
             score += sum(
                 1
                 for token in re.findall(r"[가-힣A-Za-z_]{2,}", path)
-                if token in context
+                if token.lower() in context_lower
             )
             return score
 
@@ -2729,6 +3651,10 @@ class ReportManager:
             "주요요인원자료": ("mean_value", "median_value", "max_value"),
             "요인원자료전체": ("mean_value", "median_value", "max_value"),
             "요인별등급분포": ("factor_grades", "grade_1"),
+            "Data Overview": ("total_count", "missing_risk_grade"),
+            "Risk Grade Distribution": ("grade_count", "risk_index_grade"),
+            "Composite Grade Distribution": ("grade_count", "composite", "hazard_index_grade"),
+            "Subregion Ranking": ("region_name", "high_pct", "grid_count"),
         }
         lowered = sql.lower()
         score = sum(2 for token in checks.get(root, ()) if token.lower() in lowered)
@@ -2770,22 +3696,28 @@ class ReportManager:
     @staticmethod
     def _gpkg_fields(sentence: str, queries: list[dict]) -> list[str]:
         sql = " ".join(str(query.get("sql", "")) for query in queries)
+        sentence_lower = sentence.lower()
         fields = []
-        if "격자" in sentence or "FTR_IDN" in sql:
+        if "격자" in sentence or "grid" in sentence_lower or "cell" in sentence_lower or "FTR_IDN" in sql:
             fields.append("FTR_IDN")
         semantic_fields = [
-            "SD_NM",
-            "SGG_NM",
-            "ADM_NM",
-            "위해성지수_등급",
-            "노출성지수_등급",
-            "취약성지수(가중)_등급",
-            "취약성지수(저감)_등급",
-            "위험성지수_등급",
+            ("SD_NM", ("sd_nm",)),
+            ("SGG_NM", ("sgg_nm",)),
+            ("ADM_NM", ("adm_nm",)),
+            ("위해성지수_등급", ("위해성",)),
+            ("노출성지수_등급", ("노출성",)),
+            ("취약성지수(가중)_등급", ("취약성지수(가중)",)),
+            ("취약성지수(저감)_등급", ("취약성지수(저감)",)),
+            ("위험성지수_등급", ("위험성",)),
+            ("hazard_index_grade", ("hazard",)),
+            ("exposure_index_grade", ("exposure",)),
+            ("sensitivity_index_grade", ("sensitivity",)),
+            ("reduction_index_grade", ("adaptive capacity", "reduction")),
+            ("risk_index_grade", ("overall risk", "risk index", "risk grade")),
         ]
-        for field in semantic_fields:
-            keyword = field.split("지수", 1)[0]
-            if field in sql or keyword in sentence:
+        sql_lower = sql.lower()
+        for field, keywords in semantic_fields:
+            if field in sql or any(kw in sentence_lower or kw in sql_lower for kw in keywords):
                 fields.append(field)
         return list(dict.fromkeys(fields))
 
@@ -2793,43 +3725,58 @@ class ReportManager:
     def _map_context(sentence: str, stats_matches: list[dict], region: str | None) -> dict:
         names = []
         for item in stats_matches:
-            names.extend(
-                segment
-                for segment in str(item.get("path", "")).split(".")
-                if re.fullmatch(r"[가-힣0-9·]+(?:동|읍|면)", segment)
-            )
+            path = str(item.get("path", ""))
+            segments = path.split(".")
+            for segment in segments:
+                if re.fullmatch(r"[가-힣0-9·]+(?:동|읍|면)", segment):
+                    names.append(segment)
+            if (
+                len(segments) >= 2
+                and segments[0] in {"Subregion Ranking", "시군구별순위", "지역별등급구성", "하위지역단위"}
+                and not segments[1].isdigit()
+                and not re.fullmatch(r"[가-힣0-9·]+(?:동|읍|면)", segments[1])
+            ):
+                names.append(segments[1])
 
         grades = []
         for start, end in re.findall(r"([1-5])\s*[·~～-]\s*([1-5])\s*등급", sentence):
             grades.extend([start, end])
         grades.extend(re.findall(r"([1-5])\s*등급", sentence))
+        for start, end in re.findall(
+            r"\bgrades?\s*([1-5])\s*(?:[·~～\-]|to|and)\s*([1-5])\b",
+            sentence,
+            re.IGNORECASE,
+        ):
+            grades.extend([start, end])
+        grades.extend(re.findall(r"\bgrades?\s*([1-5])\b", sentence, re.IGNORECASE))
         evidence_text = " ".join([
             sentence,
             *(str(item.get("path", "")) for item in stats_matches),
         ])
+        evidence_lower = evidence_text.lower()
         metric_id = "overall"
         metric_aliases = [
-            ("reduction", ("취약성(저감능력)", "취약성지수(저감)", "저감능력")),
-            ("sensitivity", ("취약성(민감도)", "취약성지수(가중)", "민감도")),
-            ("exposure", ("노출성지수", "노출성")),
-            ("hazard", ("위해성지수", "위해성")),
+            ("reduction", ("취약성(저감능력)", "취약성지수(저감)", "저감능력", "adaptive capacity", "reduction")),
+            ("sensitivity", ("취약성(민감도)", "취약성지수(가중)", "민감도", "sensitivity")),
+            ("exposure", ("노출성지수", "노출성", "exposure")),
+            ("hazard", ("위해성지수", "위해성", "hazard")),
         ]
         factor_metrics = sorted(
             (
                 (metric["id"], metric["label"])
-                for metric in SPATIAL_GRADE_METRICS
-                if metric["group"] not in {"종합", "복합지수"}
+                for metric in (*SPATIAL_GRADE_METRICS, *SPATIAL_GRADE_METRICS_EN)
+                if metric["group"] not in {"종합", "복합지수", "Overall", "Composite Index"}
             ),
             key=lambda item: len(item[1]),
             reverse=True,
         )
         for candidate_id, label in factor_metrics:
-            if label in evidence_text:
+            if label.lower() in evidence_lower:
                 metric_id = candidate_id
                 break
         else:
             for candidate_id, aliases in metric_aliases:
-                if any(alias in evidence_text for alias in aliases):
+                if any(alias in evidence_lower for alias in aliases):
                     metric_id = candidate_id
                     break
         return {
@@ -2845,7 +3792,11 @@ class ReportManager:
             raise KeyError(job_id)
         report = self.file(job_id, "md")
         if report is None:
-            raise RuntimeError("근거를 추적할 Markdown 보고서가 없습니다.")
+            raise RuntimeError(
+                "No Markdown report found for provenance."
+                if self._is_en
+                else "근거를 추적할 Markdown 보고서가 없습니다."
+            )
 
         result = record.get("result", {})
         stats = result.get("stats") or {}

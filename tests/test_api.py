@@ -2118,4 +2118,7 @@ def test_built_frontend_is_served_from_root():
     response = _client().get("/")
 
     assert response.status_code == 200
-    assert "연안 인텔리전스 스튜디오" in response.text
+    assert (
+        "Coastal Intelligence Studio" in response.text
+        or "연안 인텔리전스 스튜디오" in response.text
+    )

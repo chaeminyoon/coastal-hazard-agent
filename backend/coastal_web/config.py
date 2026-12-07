@@ -28,9 +28,18 @@ class Settings:
     session_secret: str | None
     allowed_origins: tuple[str, ...]
     demo_mode: bool = False
+    locale: str = "ko"
 
     @classmethod
     def from_env(cls) -> "Settings":
+        demo_mode = (
+            os.environ.get("COASTAL_DEMO_MODE", "").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
+        locale = (
+            (os.environ.get("COASTAL_LOCALE") or "").strip().lower()
+            or ("en" if demo_mode else "ko")
+        )
         return cls(
             environment=os.environ.get("COASTAL_ENV", "development"),
             agent_root=Path(
@@ -43,8 +52,8 @@ class Settings:
             redis_url=os.environ.get("COASTAL_REDIS_URL"),
             session_secret=os.environ.get("COASTAL_SESSION_SECRET"),
             allowed_origins=_origins(os.environ.get("COASTAL_ALLOWED_ORIGINS")),
-            demo_mode=os.environ.get("COASTAL_DEMO_MODE", "").strip().lower()
-            in {"1", "true", "yes", "on"},
+            demo_mode=demo_mode,
+            locale=locale,
         )
 
     def readiness_checks(self) -> dict[str, bool]:

@@ -73,35 +73,27 @@ import {
   resolveRevisionSection,
   spatialOperationFromPrompt,
 } from "./conversation";
+import {
+  AUDIT_ACTION_LABELS,
+  CAPABILITY_LABELS,
+  DEMO_STARTERS,
+  FIGURE_LABELS,
+  formatLocaleDate,
+  formatLocaleDateTime,
+  formatLocaleNumber,
+  type Locale,
+  mcpAxisLabel,
+  mcpChartLabel,
+  STAGES,
+  STARTERS,
+  UI_TEXT,
+} from "./i18n";
 import { spatialStateFromOperation, upsertTemporaryLayer } from "./spatial-layers";
 import { GRADE_COLORS } from "./theme";
 import UsageGuideContent from "./UsageGuide";
 import "./styles.css";
 
 const SpatialStudio = lazy(() => import("./SpatialStudio"));
-
-const STAGES = [
-  ["ingest", "데이터"],
-  ["analyze", "분석"],
-  ["visualize", "시각화"],
-  ["narrate", "서술"],
-  ["verify", "검증"],
-  ["compose", "조립"],
-  ["convert", "변환"],
-] as const;
-
-const STARTERS = [
-  "고위험 비율이 가장 높은 읍면동 5곳을 알려줘",
-  "노출성과 취약성 요인을 비교해줘",
-  "/보고서작성",
-  "/공간분석",
-];
-
-const DEMO_STARTERS = [
-  "가상광역시 해안구의 해수면 상승 미평가 격자 현황을 알려줘",
-  "가상광역시 해안구 고위험 읍면동 순위를 비교해줘",
-  "가상광역시 해안구 종합 위험성 보고서를 작성해줘",
-] as const;
 
 type ChatMessage = {
   id: string;
@@ -312,15 +304,26 @@ function storedSpatialWidth() {
 }
 
 function isSpatialDisplayRequest(prompt: string) {
-  return /(지도|공간분석|공간\s*분석|위치|시각화|격자.{0,8}(보여|표시)|분포.{0,8}(보여|표시))/.test(prompt);
+  return /(지도|공간분석|공간\s*분석|위치|시각화|격자.{0,8}(보여|표시)|분포.{0,8}(보여|표시))/.test(prompt)
+    || /\b(?:map|spatial|location|visualiz\w*|distribution|layer)\b|\b(?:show|display|open|plot)\b.{0,12}\bgrid\b/i.test(prompt);
 }
 
 function metricDefinitionFromPrompt(prompt: string) {
   const compact = prompt.replace(/\s+/g, "");
-  if (!compact.includes("고위험")) return null;
-  if (/(구성비|차지하는비중|전체고위험중)/.test(compact)) return "high_risk_share" as const;
-  if (/(전체격자대비|자체대비|해당지역전체)/.test(compact)) return "high_risk_ratio" as const;
-  if (compact.includes("비율") && /(읍면동|동별|지역별|시군구별)/.test(compact)) return "ambiguous" as const;
+  const hasHighRisk = compact.includes("고위험") || /\bhigh[- ]?risk\b/i.test(prompt);
+  if (!hasHighRisk) return null;
+  if (/(구성비|차지하는비중|전체고위험중)/.test(compact) || /\b(?:share|proportion of total)\b/i.test(prompt)) {
+    return "high_risk_share" as const;
+  }
+  if (/(전체격자대비|자체대비|해당지역전체)/.test(compact) || /\b(?:within each|own grid|own total)\b/i.test(prompt)) {
+    return "high_risk_ratio" as const;
+  }
+  if (
+    (compact.includes("비율") && /(읍면동|동별|지역별|시군구별)/.test(compact))
+    || (/\b(?:ratio|rate)\b/i.test(prompt) && /\b(?:neighborhoods?|districts?|subregions?)\b/i.test(prompt))
+  ) {
+    return "ambiguous" as const;
+  }
   return null;
 }
 
@@ -343,17 +346,24 @@ function queryMapSelection(result: QueryResult, fallbackGrades: string[]) {
   const resultGrades: string[] = [];
   for (const table of result.results) {
     const placeIndexes = table.columns.flatMap((column, index) => (
-      /^(ADM_NM|읍면동|읍·면·동|행정동|지역|지역명)$/i.test(column) ? [index] : []
+      /^(ADM_NM|읍면동|읍·면·동|행정동|지역|지역명|region|neighborhood|subregion|district)$/i.test(column)
+        ? [index]
+        : []
     ));
     const gradeIndexes = table.columns.flatMap((column, index) => (
-      /(위험성지수.*등급|종합.*등급|risk.*grade|^등급$)/i.test(column) ? [index] : []
+      /(위험성지수.*등급|종합.*등급|risk.*grade|^등급$|^grade$)/i.test(column) ? [index] : []
     ));
     for (const row of table.rows) {
       for (const index of placeIndexes) {
         const value = row[index];
         if (typeof value !== "string") continue;
         const name = value.trim();
-        if (name && /(동|읍|면)$/.test(name) && !focusNames.includes(name)) focusNames.push(name);
+        const column = table.columns[index] || "";
+        const isEnglishOrSubregionCol = !/[가-힣]/.test(name)
+          || /^(ADM_NM|읍면동|읍·면·동|행정동|neighborhood|subregion)$/i.test(column);
+        if (name && (isEnglishOrSubregionCol || /(동|읍|면)$/.test(name)) && !focusNames.includes(name)) {
+          focusNames.push(name);
+        }
       }
       for (const index of gradeIndexes) {
         const grade = String(row[index] ?? "");
@@ -398,40 +408,11 @@ function mcpChartTable(table: QueryResult["results"][number]) {
   };
 }
 
-const MCP_COLUMN_UNITS: Record<string, string> = {
-  강우: "mm/h",
-  강풍: "m/s",
-  파랑: "m",
-  해일: "m",
-  "해수면 상승": "mm/yr",
-  인구: "명",
-  고령인구: "명",
-  건물: "m²",
-  도로: "m²",
-  농경지: "m²",
-  시설재배: "m²",
-  양식장: "m²",
-  "어항·항만": "m²",
-  위험시설물: "개",
-  문화재: "개",
-  대피소: "명",
-};
-
 type ReportOptions = {
   use_llm: boolean;
   use_judge: boolean;
   make_hwpx: boolean;
 };
-
-function mcpAxisLabel(column?: string) {
-  if (!column) return undefined;
-  const exactUnit = MCP_COLUMN_UNITS[column];
-  if (exactUnit) return `${column} (${exactUnit})`;
-  if (/(비율|pct|ratio)/i.test(column)) return `${column} (%)`;
-  if (/(격자.*수|^cnt|count)/i.test(column)) return `${column} (개)`;
-  if (/(등급|grade)/i.test(column)) return `${column} (등급)`;
-  return column;
-}
 
 function mcpCustomTable(
   table: QueryResult["results"][number],
@@ -453,23 +434,6 @@ function mcpCustomTable(
   };
 }
 
-function mcpChartLabel(chart: string) {
-  const labels: Record<string, string> = {
-    bar: "막대 차트",
-    stacked_bar: "누적 막대 차트",
-    line: "선 차트",
-    area: "영역 차트",
-    scatter: "산점도",
-    histogram: "히스토그램",
-    boxplot: "상자수염 차트",
-    correlation_heatmap: "상관관계 히트맵",
-    crosstab_heatmap: "교차표 히트맵",
-    missingness: "결측치 차트",
-    small_multiples: "소형 다중 차트",
-  };
-  return labels[chart] || "추천 차트";
-}
-
 function App() {
   const [authRequired, setAuthRequired] = useState(false);
   const [authUser, setAuthUser] = useState<AuthUser | null>(api.authState());
@@ -485,6 +449,11 @@ function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sending, setSending] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
+  const [locale, setLocale] = useState<Locale>("ko");
+  const [healthSettled, setHealthSettled] = useState(false);
+  const t = UI_TEXT[locale];
+  const localeRef = useRef<Locale>("ko");
+  localeRef.current = locale;
   const [loadError, setLoadError] = useState("");
   const [toast, setToast] = useState<{
     message: string;
@@ -568,14 +537,14 @@ function App() {
       setDistrict(
         initial.name === savedSido && initial.districts.includes(savedDistrict)
           ? savedDistrict
-          : initial.districts.includes("수영구") ? "수영구" : initial.districts[0],
+          : initial.districts.includes("수영구") ? "수영구" : (initial.districts[0] || ""),
       );
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         setAuthRequired(true);
         return;
       }
-      setLoadError(error instanceof Error ? error.message : "지역 정보를 불러오지 못했습니다.");
+      setLoadError(error instanceof Error ? error.message : UI_TEXT[localeRef.current].regionsLoadFailed);
     }
   };
 
@@ -586,14 +555,32 @@ function App() {
   useEffect(() => {
     let cancelled = false;
     void api.healthReady().then((health) => {
-      if (!cancelled && health?.checks?.demo_mode === true) {
+      if (cancelled) return;
+      const isDemo = health?.checks?.demo_mode === true;
+      const resolvedLocale: Locale = health?.locale === "en" || isDemo
+        ? "en"
+        : health?.locale === "ko"
+          ? "ko"
+          : "ko";
+      api.setLocale(resolvedLocale);
+      setLocale(resolvedLocale);
+      if (isDemo) {
         setDemoMode(true);
+        setReportOptions((current) => ({ ...current, make_hwpx: false }));
       }
+    }).finally(() => {
+      if (!cancelled) setHealthSettled(true);
     });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!healthSettled) return;
+    document.documentElement.lang = locale;
+    document.title = t.appTitle;
+  }, [healthSettled, locale, t.appTitle]);
 
   useEffect(() => {
     const requireLogin = () => setAuthRequired(true);
@@ -630,10 +617,12 @@ function App() {
           try {
             await api.saveConversation(pending.id, pending.payload);
             setLoadError((current) => (
-              current.startsWith("대화 자동 저장 실패:") ? "" : current
+              current.startsWith(t.autosaveFailedPrefix) || current.startsWith("대화 자동 저장 실패:")
+                ? ""
+                : current
             ));
           } catch (error) {
-            const message = `대화 자동 저장 실패: ${error instanceof Error ? error.message : "알 수 없는 오류"}`;
+            const message = `${t.autosaveFailedPrefix}${error instanceof Error ? error.message : t.unknownError}`;
             setLoadError(message);
             notify(message, "error");
           }
@@ -658,7 +647,7 @@ function App() {
     previousRegion.current = region;
     if (!changed || !spatialOpen) return;
     setSpatialRegion(region);
-    setSpatialContext(region ? `${region} 공간자료` : "전국 공간자료");
+    setSpatialContext(region ? t.spatialContextRegion(region) : t.spatialContextNational);
     setSpatialGrades([]);
     setSpatialFocusNames([]);
     setSpatialMetric("overall");
@@ -724,7 +713,7 @@ function App() {
     try {
       setHistoryEntries(await api.conversations());
     } catch (error) {
-      setHistoryError(error instanceof Error ? error.message : "작업 이력을 불러오지 못했습니다.");
+      setHistoryError(error instanceof Error ? error.message : (locale === "en" ? "Failed to load analysis history." : "작업 이력을 불러오지 못했습니다."));
     } finally {
       setHistoryLoading(false);
     }
@@ -744,7 +733,7 @@ function App() {
         setSpatialOpen(false);
       }
     } catch (error) {
-      setHistoryError(error instanceof Error ? error.message : "대화 세션을 삭제하지 못했습니다.");
+      setHistoryError(error instanceof Error ? error.message : (locale === "en" ? "Failed to delete conversation." : "대화 세션을 삭제하지 못했습니다."));
       throw error;
     }
   };
@@ -803,15 +792,15 @@ function App() {
     source.addEventListener("stage_completed", () => void refreshReport(jobId, id));
     source.addEventListener(
       "job_completed",
-      () => finish("보고서 작성이 완료되었습니다.", "success"),
+      () => finish(UI_TEXT[localeRef.current].reportCompletedToast, "success"),
     );
     source.addEventListener(
       "job_failed",
-      () => finish("보고서 작업이 실패했습니다.", "error"),
+      () => finish(UI_TEXT[localeRef.current].reportFailedToast, "error"),
     );
     source.addEventListener(
       "job_cancelled",
-      () => finish("보고서 작업이 취소되었습니다.", "info"),
+      () => finish(UI_TEXT[localeRef.current].reportCancelledToast, "info"),
     );
     source.addEventListener("error", startPolling);
   };
@@ -847,16 +836,18 @@ function App() {
         } catch {
           patchMessage(message.id, {
             kind: "error",
-            text: "저장된 보고서 작업의 현재 상태를 불러오지 못했습니다.",
+            text: t.historyRestoreErr,
           });
         }
       }
     } catch (error) {
       if (automatic && authUser) {
         removeStorage(conversationStorageKey(authUser.id));
-        setLoadError(`마지막 대화를 불러오지 못했습니다: ${error instanceof Error ? error.message : "알 수 없는 오류"}`);
+        setLoadError(locale === "en"
+          ? `Failed to restore last conversation: ${error instanceof Error ? error.message : t.unknownError}`
+          : `마지막 대화를 불러오지 못했습니다: ${error instanceof Error ? error.message : "알 수 없는 오류"}`);
       } else {
-        setHistoryError(error instanceof Error ? error.message : "대화 세션을 불러오지 못했습니다.");
+        setHistoryError(error instanceof Error ? error.message : (locale === "en" ? "Failed to restore conversation." : "대화 세션을 불러오지 못했습니다."));
       }
     } finally {
       setHistoryLoading(false);
@@ -888,17 +879,18 @@ function App() {
     options: ReportOptions = reportOptions,
   ) => {
     const id = messageId();
+    const effectiveOptions = demoMode ? { ...options, make_hwpx: false } : options;
     setMessages((current) => [...current, {
       id,
       role: "assistant",
       kind: "loading",
-      text: "보고서 작업을 준비하고 있습니다.",
+      text: t.loadingReport,
       region: reportRegion,
     }]);
     try {
       const created = await api.createReport({
         region: reportRegion,
-        ...options,
+        ...effectiveOptions,
         ...(materials.length ? { materials } : {}),
       });
       await refreshReport(created.job_id, id);
@@ -906,7 +898,7 @@ function App() {
     } catch (error) {
       patchMessage(id, {
         kind: "error",
-        text: error instanceof Error ? error.message : "보고서 작업을 시작하지 못했습니다.",
+        text: error instanceof Error ? error.message : t.reportStartFailed,
       });
     }
   };
@@ -928,7 +920,7 @@ function App() {
       id,
       role: "assistant",
       kind: "loading",
-      text: "DuckDB에서 근거 데이터를 조회하고 있습니다.",
+      text: t.loadingDataQuery,
       analysisContext: queryContext,
       startedAt: Date.now(),
       queryRequest,
@@ -944,7 +936,7 @@ function App() {
     activeQueries.current.set(id, controller);
     patchMessage(id, {
       kind: "loading",
-      text: "DuckDB에서 근거 데이터를 조회하고 있습니다.",
+      text: t.loadingDataQuery,
       startedAt: Date.now(),
       queryRequest,
     });
@@ -1044,11 +1036,11 @@ function App() {
       patchMessage(id, {
         kind: "error",
         text: aborted
-          ? "질의를 중단했습니다."
-          : error instanceof Error ? error.message : "데이터 질의에 실패했습니다.",
+          ? t.queryAborted
+          : error instanceof Error ? error.message : t.queryFailed,
       });
       if (!aborted) notify(
-        error instanceof Error ? error.message : "데이터 질의에 실패했습니다.",
+        error instanceof Error ? error.message : t.queryFailed,
         "error",
       );
     } finally {
@@ -1072,9 +1064,9 @@ function App() {
       : "";
     try {
       await navigator.clipboard.writeText(`${message.query.answer}${sql}`);
-      notify("답변과 SQL을 복사했습니다.", "success");
+      notify(t.copySuccess, "success");
     } catch {
-      notify("클립보드에 복사하지 못했습니다.", "error");
+      notify(t.copyFailed, "error");
     }
   };
 
@@ -1084,7 +1076,7 @@ function App() {
       id,
       role: "assistant",
       kind: "loading",
-      text: "두 지역을 동일한 DuckDB 지표로 비교하고 있습니다.",
+      text: t.loadingComparison,
     }]);
     try {
       const comparison = await api.compare(comparisonRegions);
@@ -1092,7 +1084,7 @@ function App() {
     } catch (error) {
       patchMessage(id, {
         kind: "error",
-        text: error instanceof Error ? error.message : "지역 비교에 실패했습니다.",
+        text: error instanceof Error ? error.message : t.comparisonFailed,
       });
     }
   };
@@ -1107,7 +1099,7 @@ function App() {
       if (message.comparison) {
         return [...current, {
           source_id: message.id,
-          question: message.text || "지역 비교 분석",
+          question: message.text || t.comparisonTitle,
           answer: message.comparison.answer,
           region: message.comparison.regions.join(" ↔ "),
           queries: message.comparison.queries,
@@ -1143,7 +1135,7 @@ function App() {
 
   const keepTemporarySpatialLayer = (layer: SpatialOperationResult) => {
     setTemporarySpatialLayers((current) => upsertTemporaryLayer(current, layer));
-    notify(`${layer.name} 레이어를 임시 보관했습니다.`, "success");
+    notify(t.layerKept(layer.name), "success");
   };
 
   const removeTemporarySpatialLayer = (operationId: string) => {
@@ -1188,7 +1180,7 @@ function App() {
         id,
         role: "assistant",
         kind: "spatial",
-        text: "사용자 지정 영역 통계와 공간 중첩 분석",
+        text: t.selectionMessageTitle,
         spatial: analysis,
         region: analysis.region,
       },
@@ -1210,7 +1202,7 @@ function App() {
       id,
       role: "assistant",
       kind: "loading",
-      text: `${section} 섹션을 근거 수치와 대조하며 수정하고 있습니다.`,
+      text: t.revisingSection(section),
     }]);
     try {
       const revision = await api.revise(reportMessage.report.job_id, { section, instruction });
@@ -1221,7 +1213,7 @@ function App() {
         }
         patchMessage(id, {
           kind: "text",
-          text: "보고서 수정 작업을 큐에 등록했습니다.",
+          text: t.revisionQueued,
         });
         return;
       }
@@ -1231,12 +1223,12 @@ function App() {
       patchMessage(reportMessage.id, { report, preview, provenance });
       patchMessage(id, {
         kind: "text",
-        text: `${revision.section} 수정본을 저장했습니다. 원본은 그대로 보존됩니다.`,
+        text: t.revisionSaved(revision.section),
       });
     } catch (error) {
       patchMessage(id, {
         kind: "error",
-        text: error instanceof Error ? error.message : "보고서 부분 수정에 실패했습니다.",
+        text: error instanceof Error ? error.message : t.revisionFailed,
       });
     }
   };
@@ -1280,7 +1272,7 @@ function App() {
       return [];
     }).map((item) => ({ ...item, content: item.content.slice(0, 2000) })).slice(-6);
     const resolvedRegion = resolveRegionFromPrompt(prompt, regions, sido);
-    const comparisonRequest = /(비교|대비)/.test(prompt);
+    const comparisonRequest = /(비교|대비|\bcompare\b|\bcomparison\b|\bversus\b|\bvs\.?\b)/i.test(prompt);
     const mentionedRegions = resolveRegionsFromPrompt(prompt, regions);
     const comparisonTargets = comparisonRequest
       ? mentionedRegions.length >= 2
@@ -1326,7 +1318,7 @@ function App() {
           id: messageId(),
           role: "assistant",
           kind: "text",
-          text: `분석 지역을 ${resolvedRegion.label}로 변경했습니다.`,
+          text: t.regionChanged(resolvedRegion.label),
         }]);
       }
     }
@@ -1337,13 +1329,13 @@ function App() {
         id: messageId(),
         role: "assistant",
         kind: "error",
-        text: "수정할 섹션명을 찾지 못했습니다. 보고서의 장 제목을 포함해 요청해 주세요.",
+        text: t.revisionSectionMissing,
       }]);
     } else if (isReportRequest(prompt)) {
       if (isExplicitReportCommand(prompt)) {
         await startReport(targetRegion);
       } else {
-        setReportSetupRegion(targetRegion);
+        setReportSetupRegion(targetRegion || region);
         setReportSetupOpen(true);
       }
     } else if (comparisonRequest && comparisonTargets.length >= 2) {
@@ -1354,17 +1346,21 @@ function App() {
           id: messageId(),
           role: "assistant",
           kind: "text",
-          text: `현재 분석 지역이 이미 ${resolvedRegion.label}로 설정되어 있습니다.`,
+          text: t.regionAlreadySet(resolvedRegion.label),
         }]);
       }
-    } else if (prompt.startsWith("/공간분석") || prompt.startsWith("/공간 작업실")) {
-      setSpatialContext("선택 지역 공간자료");
+    } else if (
+      prompt.startsWith("/공간분석")
+      || prompt.startsWith("/공간 작업실")
+      || /^\/(?:spatial|map)\b/i.test(prompt)
+    ) {
+      setSpatialContext(t.spatialContextSelected);
       setSpatialOpen(true);
       setMessages((current) => [...current, {
         id: messageId(),
         role: "assistant",
         kind: "text",
-        text: "선택 지역의 GPKG 공간분석을 열었습니다.",
+        text: t.spatialOpenedText,
       }]);
     } else {
       const metricDefinition = metricDefinitionFromPrompt(prompt);
@@ -1444,8 +1440,12 @@ function App() {
     ? chatDensityForLayout(viewportWidth, spatialWidth)
     : "full";
 
+  if (!healthSettled) {
+    return <div className="app-boot-shell" aria-busy="true" />;
+  }
+
   if (authRequired && !authUser) {
-    return <LoginScreen onAuthenticated={async (user) => {
+    return <LoginScreen locale={locale} onAuthenticated={async (user) => {
       await handleAuthenticated(user);
     }} />;
   }
@@ -1457,17 +1457,17 @@ function App() {
         "--spatial-width": `${spatialWidth}px`,
       } as CSSProperties}
     >
-      <aside className={`chat-sidebar ${sidebarOpen ? "mobile-open" : ""}`} aria-label="주요 탐색">
-        <a className="product-mark" href="/" aria-label="연안재해 에이전트 새로고침">
+      <aside className={`chat-sidebar ${sidebarOpen ? "mobile-open" : ""}`} aria-label={t.navAria}>
+        <a className="product-mark" href="/" aria-label={t.refreshAria}>
           <Radar size={18} />
-          <span>연안재해 에이전트</span>
+          <span>{t.agentName}</span>
         </a>
         {sidebarOpen && <button
           className="sidebar-close"
           type="button"
-          aria-label="탐색 닫기"
+          aria-label={t.closeNavAria}
           onClick={() => setSidebarOpen(false)}
-        >닫기</button>}
+        >{t.closeNav}</button>}
         <button className="new-chat" onClick={() => {
           setConversationId(newConversationId());
           setMessages([]);
@@ -1475,41 +1475,41 @@ function App() {
           setAnalysisContext({ region, grades: [], comparison_regions: [] });
           setSidebarOpen(false);
         }}>
-          <Plus size={17} /> 새 대화
+          <Plus size={17} /> {t.newChat}
         </button>
         <div className="sidebar-section">
-          <small>현재 대화</small>
-          <div className="thread-item active"><MessageSquare size={16} /> 연안재해 에이전트</div>
-          <button className="spatial-launch" aria-label="공간분석 열기" onClick={() => {
-      openSpatial(region);
-      setSidebarOpen(false);
-    }}>
-            <Map size={16} /><span><strong>공간분석</strong><small>GPKG 실시간 조회</small></span>
+          <small>{t.currentChat}</small>
+          <div className="thread-item active"><MessageSquare size={16} /> {t.agentName}</div>
+          <button className="spatial-launch" aria-label={t.openSpatialAria} onClick={() => {
+            openSpatial(region);
+            setSidebarOpen(false);
+          }}>
+            <Map size={16} /><span><strong>{t.spatialAnalysis}</strong><small>{t.spatialSubtitle}</small></span>
           </button>
-          <button className="history-launch" aria-label="분석 작업 이력 열기" onClick={() => {
+          <button className="history-launch" aria-label={t.openHistoryAria} onClick={() => {
             openHistory();
             setSidebarOpen(false);
           }}>
-            <History size={16} /><span><strong>분석 작업 이력</strong><small>질의·분석·보고서 기록</small></span>
+            <History size={16} /><span><strong>{t.historyTitle}</strong><small>{t.historySubtitle}</small></span>
           </button>
-          <button className="history-launch" aria-label="사용 방법 열기" onClick={() => {
+          <button className="history-launch" aria-label={t.openUsageGuideAria} onClick={() => {
             setHelpOpen(true);
             setSidebarOpen(false);
           }}>
-            <CircleHelp size={16} /><span><strong>사용 방법</strong><small>질문·공간분석·보고서 안내</small></span>
+            <CircleHelp size={16} /><span><strong>{t.usageGuideTitle}</strong><small>{t.usageGuideSubtitle}</small></span>
           </button>
         </div>
         <div className="source-card">
-          <div><Database size={16} /><strong>원자료 연결됨</strong></div>
-          <p>DuckDB 분석 테이블</p>
-          <p>GPKG 공간 레이어</p>
+          <div><Database size={16} /><strong>{t.sourceConnected}</strong></div>
+          <p>{t.duckdbTable}</p>
+          <p>{t.gpkgLayer}</p>
         </div>
-        <div className="sidebar-foot"><ShieldCheck size={15} /> 수치 근거 자동 대조</div>
+        <div className="sidebar-foot"><ShieldCheck size={15} /> {t.sidebarFoot}</div>
       </aside>
       {sidebarOpen && <button
         className="sidebar-scrim"
         type="button"
-        aria-label="탐색 메뉴 배경 닫기"
+        aria-label={t.closeNavScrimAria}
         onClick={() => setSidebarOpen(false)}
       />}
 
@@ -1520,77 +1520,77 @@ function App() {
         <header className="chat-header">
           <button
             className="mobile-menu"
-            aria-label={sidebarOpen ? "메뉴 닫기" : "메뉴 열기"}
+            aria-label={sidebarOpen ? t.closeMenuAria : t.openMenuAria}
             aria-expanded={sidebarOpen}
             onClick={() => setSidebarOpen((current) => !current)}
           >
-            {sidebarOpen ? "닫기" : "메뉴"}
+            {sidebarOpen ? t.menuClose : t.menuOpen}
           </button>
           <div className="chat-title">
-            <div><h1>연안재해 에이전트</h1></div>
+            <div><h1>{t.agentName}</h1></div>
           </div>
-          <button className="header-map-button header-control" aria-label="공간분석 표시" onClick={() => openSpatial(region)}>
-            <Layers3 size={15} /> 공간분석
+          <button className="header-map-button header-control" aria-label={t.showSpatialAria} onClick={() => openSpatial(region)}>
+            <Layers3 size={15} /> {t.spatialAnalysis}
           </button>
           <div className={`region-picker header-control ${sido ? "equal-columns" : "national"}`}>
             <label>
-              <span className="sr-only">시·도</span>
+              <span className="sr-only">{t.regionLevelLabel}</span>
               <select className="region-select" value={sido} onChange={(event) => changeSido(event.target.value)}>
-                <option value="">전국</option>
+                <option value="">{t.allRegions}</option>
                 {regions.map((item) => <option key={item.name}>{item.name}</option>)}
               </select>
               <ChevronDown size={13} />
             </label>
             {sido && <label>
-              <span className="sr-only">시·군·구</span>
+              <span className="sr-only">{t.districtLevelLabel}</span>
               <select className="region-select" value={district} onChange={(event) => setDistrict(event.target.value)}>
-                <option value="">전체</option>
+                <option value="">{t.allDistricts}</option>
                 {(selected?.districts || []).map((name) => <option value={name} key={name}>{displayRegionName(name)}</option>)}
               </select>
               <ChevronDown size={13} />
             </label>}
           </div>
           {authUser && <div className="account-menu">
-            <button className="account-summary header-control" type="button" aria-label="계정 메뉴 열기" onClick={() => setAccountOpen((current) => !current)}>
+            <button className="account-summary header-control" type="button" aria-label={t.accountMenuAria} onClick={() => setAccountOpen((current) => !current)}>
               <span>{authUser.username.slice(0, 1).toUpperCase()}</span>
-              <div><strong>{authUser.username}</strong><small>{authUser.role === "admin" ? "관리자" : "사용자"}</small></div>
+              <div><strong>{authUser.username}</strong><small>{authUser.role === "admin" ? t.roleAdmin : t.roleUser}</small></div>
               <ChevronDown size={13} />
             </button>
             {accountOpen && <div className="account-popover">
               <button type="button" onClick={() => {
                 setAccountSettingsOpen(true);
                 setAccountOpen(false);
-              }}>계정 설정</button>
+              }}>{t.accountSettings}</button>
               {authUser.role === "admin" && <button type="button" onClick={() => {
                 setAdminOpen(true);
                 setAccountOpen(false);
-              }}>사용자 관리</button>}
+              }}>{t.adminUsers}</button>}
               <button type="button" onClick={async () => {
                 await api.logout();
                 setAccountOpen(false);
                 setAuthUser(null);
                 setAuthRequired(true);
-              }}>로그아웃</button>
+              }}>{t.logout}</button>
             </div>}
           </div>}
         </header>
 
         <div className="chat-minimized-summary" aria-hidden="true">
-          <strong>대화</strong>
+          <strong>{t.minimizedChat}</strong>
           <span>{messages.length}</span>
-          <small>공간분석 확장</small>
+          <small>{t.minimizedSpatial}</small>
         </div>
 
-        <section className="chat-scroll" aria-label="대화 내용">
+        <section className="chat-scroll" aria-label={t.chatContentAria}>
           <div className="chat-column">
             {demoMode && (
-              <div className="demo-banner" role="status" aria-label="합성 데모 모드">
+              <div className="demo-banner" role="status" aria-label={t.demoBannerAria}>
                 <div className="demo-banner-badge">
                   <Sparkles size={14} />
-                  <strong>Synthetic Demo Mode · 가상광역시 해안구 · 등대구</strong>
+                  <strong>{t.demoBannerTitle}</strong>
                 </div>
-                <div className="demo-starter-row" aria-label="데모 추천 질의">
-                  {DEMO_STARTERS.map((starter) => (
+                <div className="demo-starter-row" aria-label={t.demoStartersAria}>
+                  {DEMO_STARTERS[locale].map((starter) => (
                     <button
                       key={starter}
                       type="button"
@@ -1608,11 +1608,13 @@ function App() {
               </div>
             )}
             {loadError && <div className="notice error"><CircleAlert size={16} /> {loadError}</div>}
-            {messages.length === 0 && <Welcome region={region ? displayRegionName(region) : null} onSelect={setInput} />}
+            {messages.length === 0 && <Welcome locale={locale} region={region ? displayRegionName(region) : null} onSelect={setInput} />}
             {messages.map((message) => (
               <ChatTurn
                 key={message.id}
                 message={message}
+                locale={locale}
+                demoMode={demoMode}
                 region={message.region ?? region}
                 materialSelected={materials.some((item) => item.source_id === message.id)}
                 selectedMaterialIds={materials.map((item) => item.source_id)}
@@ -1640,47 +1642,47 @@ function App() {
         <div className={`composer-dock ${spatialOpen ? "spatial-active" : ""}`}>
           <div className="chat-column">
             <div className="command-strip">
-              <span>빠른 명령</span>
-              {STARTERS.map((starter) => (
+              <span>{t.quickCommands}</span>
+              {STARTERS[locale].map((starter) => (
                 <button key={starter} onClick={() => setInput(starter)}>{starter}</button>
               ))}
             </div>
             {(analysisContext.grades.length > 0
               || analysisContext.comparison_regions.length > 0
               || materials.length > 0) && <div className="analysis-memory">
-              <span><Radar size={12} /> 분석 메모리</span>
-              {analysisContext.grades.length > 0 && <b>{analysisContext.grades.join("·")}등급</b>}
-              {analysisContext.comparison_regions.map((name) => <b key={name}>비교 · {displayRegionName(name)}</b>)}
+              <span><Radar size={12} /> {t.analysisMemory}</span>
+              {analysisContext.grades.length > 0 && <b>{locale === "en" ? `Grades ${analysisContext.grades.join("·")}` : `${analysisContext.grades.join("·")}${t.gradeSuffix}`}</b>}
+              {analysisContext.comparison_regions.map((name) => <b key={name}>{t.comparePrefix}{displayRegionName(name)}</b>)}
               {materials.length > 0 && <button
                 type="button"
                 className="material-memory"
-                aria-label="보고서 자료 바구니 열기"
+                aria-label={t.openMaterialsAria}
                 onClick={() => {
                   setReportSetupRegion(region);
                   setReportSetupOpen(true);
                 }}
-              ><BookMarked size={11} /> 보고서 자료 {materials.length}</button>}
+              ><BookMarked size={11} /> {t.materialsCount(materials.length)}</button>}
             </div>}
             <form className="chat-composer" onSubmit={submit}>
               <textarea
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
                 onKeyDown={onComposerKeyDown}
-                placeholder="연안 데이터에 대해 질문하거나 명령어를 입력하세요"
+                placeholder={t.composerPlaceholder}
                 rows={1}
               />
               <div className="composer-line">
                 <div className="composer-sources">
                   <span><Database size={13} /> DuckDB</span>
                   <span><Layers3 size={13} /> GPKG</span>
-                  <span className="current-region">{region ? displayRegionName(region) : "전국"}</span>
+                  <span className="current-region">{region ? displayRegionName(region) : t.allRegions}</span>
                 </div>
-                <button className="send-button" aria-label="메시지 보내기" disabled={!input.trim() || sending}>
-                  전송
+                <button className="send-button" aria-label={t.sendAria} disabled={!input.trim() || sending}>
+                  {t.send}
                 </button>
               </div>
             </form>
-            <p className="composer-note">답변은 실제 조회 결과를 기반으로 하며, 중요한 수치는 원본 SQL과 함께 확인하세요.</p>
+            <p className="composer-note">{t.composerNote}</p>
           </div>
         </div>
       </main>
@@ -1688,7 +1690,7 @@ function App() {
         <div
           className="pane-resizer spatial-resizer"
           role="separator"
-          aria-label="공간분석 너비 조절"
+          aria-label={t.resizeSpatialAria}
           aria-orientation="vertical"
           aria-valuemin={SPATIAL_MIN_WIDTH}
           aria-valuemax={spatialMaxWidth(window.innerWidth)}
@@ -1706,13 +1708,15 @@ function App() {
             ));
           }}
         />
-        <Suspense fallback={<div className="spatial-loading-shell">공간분석을 여는 중입니다.</div>}>
+        <Suspense fallback={<div className="spatial-loading-shell">{t.spatialLoadingFallback}</div>}>
           <SpatialStudio
             region={spatialRegion || region}
             context={spatialContext}
             focusGrades={spatialGrades}
             focusNames={spatialFocusNames}
             focusMetric={spatialMetric}
+            locale={locale}
+            demoMode={demoMode}
             reportMaterialIds={materials.map((item) => item.source_id)}
             onClose={() => {
               setSpatialOpen(false);
@@ -1749,6 +1753,7 @@ function App() {
         </Suspense>
       </>}
       {historyOpen && <AnalysisHistoryPanel
+        locale={locale}
         entries={historyEntries}
         loading={historyLoading}
         error={historyError}
@@ -1756,18 +1761,22 @@ function App() {
         onRestore={restoreConversation}
         onDelete={deleteConversation}
       />}
-      {helpOpen && <UsageGuideDialog onClose={() => setHelpOpen(false)} />}
+      {helpOpen && <UsageGuideDialog locale={locale} onClose={() => setHelpOpen(false)} />}
       {metricClarification && <MetricClarificationDialog
+        locale={locale}
         onClose={() => setMetricClarification(null)}
         onSelect={(metricDefinition) => void resolveMetricClarification(metricDefinition)}
       />}
-      {adminOpen && <AdminUserPanel region={region} onClose={() => setAdminOpen(false)} />}
+      {adminOpen && <AdminUserPanel locale={locale} region={region} onClose={() => setAdminOpen(false)} />}
       {accountSettingsOpen && authUser && <AccountSettingsPanel
+        locale={locale}
         user={authUser}
         onClose={() => setAccountSettingsOpen(false)}
         onNotify={notify}
       />}
       {reportSetupOpen && <ReportSetupDialog
+        locale={locale}
+        demoMode={demoMode}
         region={reportSetupRegion}
         materials={materials}
         options={reportOptions}
@@ -1779,17 +1788,19 @@ function App() {
           startReport(reportSetupRegion, reportOptions);
         }}
       />}
-      {authRequired && authUser && <LoginScreen reauth onAuthenticated={handleAuthenticated} />}
+      {authRequired && authUser && <LoginScreen locale={locale} reauth onAuthenticated={handleAuthenticated} />}
       {toast && <div className={`toast ${toast.tone}`} role="status" aria-live="polite">
         {toast.tone === "error" ? <CircleAlert size={17} /> : <Check size={17} />}
         <span>{toast.message}</span>
-        <button type="button" aria-label="알림 닫기" onClick={() => setToast(null)}><X size={14} /></button>
+        <button type="button" aria-label={t.closeToastAria} onClick={() => setToast(null)}><X size={14} /></button>
       </div>}
     </div>
   );
 }
 
 function ReportSetupDialog({
+  locale = "ko",
+  demoMode = false,
   region,
   materials,
   options,
@@ -1798,6 +1809,8 @@ function ReportSetupDialog({
   onClose,
   onGenerate,
 }: {
+  locale?: Locale;
+  demoMode?: boolean;
   region: string | null;
   materials: ReportMaterial[];
   options: ReportOptions;
@@ -1806,6 +1819,7 @@ function ReportSetupDialog({
   onClose: () => void;
   onGenerate: () => void;
 }) {
+  const t = UI_TEXT[locale];
   const dialogRef = useDialogKeyboard(onClose);
   const dialogDrag = useDraggableDialog(dialogRef);
 
@@ -1829,79 +1843,82 @@ function ReportSetupDialog({
       style={{ transform: `translate3d(${dialogDrag.offset.x}px, ${dialogDrag.offset.y}px, 0)` }}
       role="dialog"
       aria-modal="true"
-      aria-label="보고서 작성 설정"
+      aria-label={t.reportSetupAria}
     >
       <header onPointerDown={dialogDrag.start}>
         <div>
           <small>REPORT COMPOSER</small>
-          <h2>보고서를 생성할까요?</h2>
-          <p>{region ? displayRegionName(region) : "전국"} · 자료 {materials.length}건</p>
+          <h2>{t.reportSetupTitle}</h2>
+          <p>{t.reportSetupSubtitle(region ? displayRegionName(region) : t.allRegions, materials.length)}</p>
         </div>
-        <button type="button" aria-label="보고서 작성 설정 닫기" onClick={onClose}><X size={17} /></button>
+        <button type="button" aria-label={t.reportSetupCloseAria} onClick={onClose}><X size={17} /></button>
       </header>
       <div className="report-setup-content">
-        <section className="report-material-basket" aria-label="보고서 자료 목록">
+        <section className="report-material-basket" aria-label={t.reportMaterialsAria}>
           <div className="report-setup-section-title">
-            <strong>포함 자료</strong>
+            <strong>{t.reportMaterialsTitle}</strong>
             <span>{materials.length}/10</span>
           </div>
           {materials.length === 0
-            ? <p className="report-material-empty">별도로 담은 자료가 없습니다. 지역 전체 분석을 기준으로 작성합니다.</p>
+            ? <p className="report-material-empty">{t.reportMaterialsEmpty}</p>
             : materials.map((material, index) => <article key={material.source_id}>
               <span>{String(index + 1).padStart(2, "0")}</span>
               <div><strong>{material.question}</strong><p>{material.answer}</p></div>
               <div className="report-material-actions">
                 <button
                   type="button"
-                  aria-label={`${material.question} 위로 이동`}
+                  aria-label={locale === "en" ? `Move ${material.question} up` : `${material.question} 위로 이동`}
                   disabled={index === 0}
                   onClick={() => move(index, -1)}
                 ><ArrowUp size={14} /></button>
                 <button
                   type="button"
-                  aria-label={`${material.question} 아래로 이동`}
+                  aria-label={locale === "en" ? `Move ${material.question} down` : `${material.question} 아래로 이동`}
                   disabled={index === materials.length - 1}
                   onClick={() => move(index, 1)}
                 ><ChevronDown size={14} /></button>
                 <button
                   type="button"
-                  aria-label={`${material.question} 삭제`}
+                  aria-label={locale === "en" ? `Remove ${material.question}` : `${material.question} 삭제`}
                   onClick={() => onMaterialsChange(materials.filter((_, itemIndex) => itemIndex !== index))}
                 ><X size={14} /></button>
               </div>
             </article>)}
         </section>
         <fieldset className="report-options">
-          <legend>작성 옵션</legend>
+          <legend>{t.reportOptionsLegend}</legend>
           <label>
             <input type="checkbox" checked={options.use_llm} onChange={() => toggleOption("use_llm")} />
-            <span><strong>LLM 서술</strong><small>조회된 수치를 자연스러운 설명문으로 구성</small></span>
+            <span><strong>{t.reportOptLlmTitle}</strong><small>{t.reportOptLlmDesc}</small></span>
           </label>
           <label>
             <input type="checkbox" checked={options.use_judge} onChange={() => toggleOption("use_judge")} />
-            <span><strong>수치 검증</strong><small>서술의 수치를 실제 분석 결과와 대조</small></span>
+            <span><strong>{t.reportOptJudgeTitle}</strong><small>{t.reportOptJudgeDesc}</small></span>
           </label>
-          <label>
-            <input aria-label="HWPX 생성" type="checkbox" checked={options.make_hwpx} onChange={() => toggleOption("make_hwpx")} />
-            <span><strong>HWPX 생성</strong><small>Markdown과 함께 한글 문서 생성</small></span>
-          </label>
+          {!demoMode && <label>
+            <input aria-label={t.reportOptHwpxTitle} type="checkbox" checked={options.make_hwpx} onChange={() => toggleOption("make_hwpx")} />
+            <span><strong>{t.reportOptHwpxTitle}</strong><small>{t.reportOptHwpxDesc}</small></span>
+          </label>}
         </fieldset>
       </div>
       <footer>
-        <button type="button" onClick={onClose}>취소</button>
-        <button type="button" className="primary" onClick={onGenerate}>보고서 생성</button>
+        <button type="button" onClick={onClose}>{t.reportSetupCancel}</button>
+        <button type="button" className="primary" onClick={onGenerate}>{t.reportSetupConfirm}</button>
       </footer>
     </section>
   </div>;
 }
 
 function LoginScreen({
+  locale = "ko",
   onAuthenticated,
   reauth = false,
 }: {
+  locale?: Locale;
   onAuthenticated: (user: AuthUser) => Promise<void>;
   reauth?: boolean;
 }) {
+  const isEn = locale === "en";
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -1916,7 +1933,7 @@ function LoginScreen({
       const authenticated = await api.login(username, password);
       await onAuthenticated(authenticated.user);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "로그인에 실패했습니다.");
+      setError(caught instanceof Error ? caught.message : (isEn ? "Sign in failed." : "로그인에 실패했습니다."));
     } finally {
       setSubmitting(false);
     }
@@ -1924,39 +1941,41 @@ function LoginScreen({
 
   const form = <form onSubmit={submit}>
     <div className="login-kicker">{reauth ? "SESSION EXPIRED" : "SECURE WORKSPACE"}</div>
-    <h2>{reauth ? "세션을 다시 연결해 주세요" : "관리자 로그인"}</h2>
+    <h2>{reauth ? (isEn ? "Reconnect your session" : "세션을 다시 연결해 주세요") : (isEn ? "Sign In" : "관리자 로그인")}</h2>
     <p>{reauth
-      ? "작성 중인 내용은 그대로 유지됩니다. 다시 로그인하면 현재 작업을 이어갈 수 있습니다."
-      : "승인된 계정으로 연안재해 에이전트에 접속하세요."}</p>
+      ? (isEn ? "Your unsaved work is preserved. Sign in again to continue." : "작성 중인 내용은 그대로 유지됩니다. 다시 로그인하면 현재 작업을 이어갈 수 있습니다.")
+      : (isEn ? "Sign in with an authorized account to access Coastal Hazard Agent." : "승인된 계정으로 연안재해 에이전트에 접속하세요.")}</p>
     <label>
-      <span>아이디</span>
+      <span>{isEn ? "Username" : "아이디"}</span>
       <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required />
     </label>
     <label>
-      <span>비밀번호</span>
+      <span>{isEn ? "Password" : "비밀번호"}</span>
       <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required />
     </label>
     {error && <div className="login-error" role="alert">{error}</div>}
-    <button type="submit" disabled={submitting}>{submitting ? "확인 중…" : reauth ? "다시 로그인" : "로그인"}</button>
+    <button type="submit" disabled={submitting}>{submitting ? (isEn ? "Verifying…" : "확인 중…") : reauth ? (isEn ? "Sign In Again" : "다시 로그인") : (isEn ? "Sign In" : "로그인")}</button>
     <small>{reauth
-      ? "재인증하는 동안 현재 대화와 분석 화면은 닫히지 않습니다."
-      : "접속 기록과 분석 작업은 계정별로 안전하게 분리·저장됩니다."}</small>
+      ? (isEn ? "Your current conversation and map workspace remain open." : "재인증하는 동안 현재 대화와 분석 화면은 닫히지 않습니다.")
+      : (isEn ? "Access logs and analysis sessions are securely isolated per account." : "접속 기록과 분석 작업은 계정별로 안전하게 분리·저장됩니다.")}</small>
   </form>;
 
   if (reauth) {
     return <div className="reauth-overlay">
-      <section className="login-panel reauth-dialog" role="dialog" aria-modal="true" aria-label="세션 재인증">
+      <section className="login-panel reauth-dialog" role="dialog" aria-modal="true" aria-label={isEn ? "Session Re-authentication" : "세션 재인증"}>
         {form}
       </section>
     </div>;
   }
 
   return <main className="login-shell">
-    <section className="login-brand" aria-label="서비스 소개">
+    <section className="login-brand" aria-label={isEn ? "Service Overview" : "서비스 소개"}>
       <div>
         <p>COASTAL RISK INTELLIGENCE</p>
-        <h1>데이터에 근거한<br />연안재해 의사결정</h1>
-        <span>공간자료 조회부터 분석, 검증, 보고서 작성까지 하나의 작업 공간에서 수행합니다.</span>
+        <h1>{isEn ? <>Data-Grounded<br />Coastal Decisions</> : <>데이터에 근거한<br />연안재해 의사결정</>}</h1>
+        <span>{isEn
+          ? "Query spatial datasets, verify metrics, and generate evidence-backed reports in one unified workspace."
+          : "공간자료 조회부터 분석, 검증, 보고서 작성까지 하나의 작업 공간에서 수행합니다."}</span>
       </div>
     </section>
     <section className="login-panel">
@@ -1965,29 +1984,22 @@ function LoginScreen({
   </main>;
 }
 
-const AUDIT_ACTION_LABELS: Record<string, string> = {
-  "auth.login.succeeded": "로그인 성공",
-  "auth.login.failed": "로그인 실패",
-  "auth.logout": "로그아웃",
-  "auth.password.change": "비밀번호 변경",
-  "admin.user.create": "사용자 생성",
-  "admin.user.password.reset": "사용자 비밀번호 재설정",
-  "admin.user.status.update": "사용자 상태 변경",
-};
-
-function auditActionLabel(action: string) {
-  return AUDIT_ACTION_LABELS[action] || action;
+function auditActionLabel(action: string, locale: Locale = "ko") {
+  return AUDIT_ACTION_LABELS[locale][action] || action;
 }
 
 function AccountSettingsPanel({
+  locale = "ko",
   user,
   onClose,
   onNotify,
 }: {
+  locale?: Locale;
   user: AuthUser;
   onClose: () => void;
   onNotify: (message: string, tone?: "success" | "error" | "info") => void;
 }) {
+  const isEn = locale === "en";
   const [sessions, setSessions] = useState<UserSession[]>([]);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -1999,9 +2011,9 @@ function AccountSettingsPanel({
     api.sessions()
       .then(setSessions)
       .catch((caught) => setError(
-        caught instanceof Error ? caught.message : "세션 목록을 불러오지 못했습니다.",
+        caught instanceof Error ? caught.message : (isEn ? "Failed to load sessions." : "세션 목록을 불러오지 못했습니다."),
       ));
-  }, []);
+  }, [isEn]);
 
   const changePassword = async (event: FormEvent) => {
     event.preventDefault();
@@ -2011,9 +2023,9 @@ function AccountSettingsPanel({
       await api.changePassword(currentPassword, newPassword);
       setCurrentPassword("");
       setNewPassword("");
-      onNotify("비밀번호를 변경했습니다.", "success");
+      onNotify(isEn ? "Password updated." : "비밀번호를 변경했습니다.", "success");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "비밀번호를 변경하지 못했습니다.");
+      setError(caught instanceof Error ? caught.message : (isEn ? "Failed to update password." : "비밀번호를 변경하지 못했습니다."));
     } finally {
       setSubmitting(false);
     }
@@ -2024,34 +2036,36 @@ function AccountSettingsPanel({
     try {
       await api.revokeSession(session.id);
       setSessions((current) => current.filter((item) => item.id !== session.id));
-      onNotify("선택한 세션을 종료했습니다.", "success");
+      onNotify(isEn ? "Session revoked." : "선택한 세션을 종료했습니다.", "success");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "세션을 종료하지 못했습니다.");
+      setError(caught instanceof Error ? caught.message : (isEn ? "Failed to revoke session." : "세션을 종료하지 못했습니다."));
     }
   };
 
   return <div className="account-settings-overlay" onMouseDown={(event) => {
     if (event.target === event.currentTarget) onClose();
   }}>
-    <section ref={dialogRef} className="account-settings-dialog" role="dialog" aria-modal="true" aria-label="계정 설정">
+    <section ref={dialogRef} className="account-settings-dialog" role="dialog" aria-modal="true" aria-label={isEn ? "Account Settings" : "계정 설정"}>
       <header>
-        <div><small>ACCOUNT SECURITY</small><h2>계정 설정</h2><p>{user.username}</p></div>
-        <button type="button" onClick={onClose}>닫기</button>
+        <div><small>ACCOUNT SECURITY</small><h2>{isEn ? "Account Settings" : "계정 설정"}</h2><p>{user.username}</p></div>
+        <button type="button" onClick={onClose}>{isEn ? "Close" : "닫기"}</button>
       </header>
       <form onSubmit={changePassword}>
-        <h3>비밀번호 변경</h3>
-        <label><span>현재 비밀번호</span><input aria-label="현재 비밀번호" type="password" minLength={8} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
-        <label><span>새 비밀번호</span><input aria-label="새 비밀번호" type="password" minLength={8} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
-        <button type="submit" disabled={submitting}>{submitting ? "변경 중" : "비밀번호 변경"}</button>
+        <h3>{isEn ? "Change Password" : "비밀번호 변경"}</h3>
+        <label><span>{isEn ? "Current Password" : "현재 비밀번호"}</span><input aria-label={isEn ? "Current Password" : "현재 비밀번호"} type="password" minLength={8} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
+        <label><span>{isEn ? "New Password" : "새 비밀번호"}</span><input aria-label={isEn ? "New Password" : "새 비밀번호"} type="password" minLength={8} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
+        <button type="submit" disabled={submitting}>{submitting ? (isEn ? "Updating…" : "변경 중") : (isEn ? "Change Password" : "비밀번호 변경")}</button>
       </form>
-      <section className="account-sessions" aria-label="로그인 세션">
-        <h3>로그인 세션</h3>
+      <section className="account-sessions" aria-label={isEn ? "Active Sessions" : "로그인 세션"}>
+        <h3>{isEn ? "Active Sessions" : "로그인 세션"}</h3>
         {sessions.map((session) => <article key={session.id}>
           <div>
-            <strong>{session.created_ip || "내부 네트워크"} {session.current && <b>현재</b>}</strong>
-            <small>{formatHistoryTime(session.created_at)} 접속 · {formatHistoryTime(session.expires_at)} 만료</small>
+            <strong>{session.created_ip || (isEn ? "Internal Network" : "내부 네트워크")} {session.current && <b>{isEn ? "Current" : "현재"}</b>}</strong>
+            <small>{isEn
+              ? `Signed in ${formatHistoryTime(session.created_at, locale)} · Expires ${formatHistoryTime(session.expires_at, locale)}`
+              : `${formatHistoryTime(session.created_at, locale)} 접속 · ${formatHistoryTime(session.expires_at, locale)} 만료`}</small>
           </div>
-          {!session.current && <button type="button" aria-label={`${session.created_ip || "알 수 없는 위치"} 세션 종료`} onClick={() => revoke(session)}>종료</button>}
+          {!session.current && <button type="button" aria-label={isEn ? `Revoke session ${session.created_ip || "unknown"}` : `${session.created_ip || "알 수 없는 위치"} 세션 종료`} onClick={() => revoke(session)}>{isEn ? "Revoke" : "종료"}</button>}
         </article>)}
       </section>
       {error && <div className="admin-error" role="alert">{error}</div>}
@@ -2060,47 +2074,53 @@ function AccountSettingsPanel({
 }
 
 function MetricClarificationDialog({
+  locale = "ko",
   onClose,
   onSelect,
 }: {
+  locale?: Locale;
   onClose: () => void;
   onSelect: (metric: "high_risk_ratio" | "high_risk_share") => void;
 }) {
+  const t = UI_TEXT[locale];
   const dialogRef = useDialogKeyboard(onClose);
   return <div className="metric-overlay" onMouseDown={(event) => {
     if (event.target === event.currentTarget) onClose();
   }}>
-    <section ref={dialogRef} className="metric-clarification" role="dialog" aria-modal="true" aria-label="고위험 비율 기준 선택">
-      <header><div><small>METRIC CHECK</small><h2>어떤 비율을 계산할까요?</h2></div><button type="button" onClick={onClose}>닫기</button></header>
-      <p>두 지표는 분모가 달라 순위가 바뀔 수 있습니다. 분석 목적에 맞는 기준을 선택해 주세요.</p>
+    <section ref={dialogRef} className="metric-clarification" role="dialog" aria-modal="true" aria-label={t.metricClarificationAria}>
+      <header><div><small>METRIC CHECK</small><h2>{t.metricClarificationTitle}</h2></div><button type="button" onClick={onClose}>{t.closeNav}</button></header>
+      <p>{t.metricClarificationDesc}</p>
       <div className="metric-choice-grid">
         <button type="button" onClick={() => onSelect("high_risk_ratio")}>
-          <span>권장</span><strong>읍면동 자체 대비 고위험 비율</strong>
-          <small>해당 읍면동의 4·5등급 격자 ÷ 해당 읍면동 전체 격자</small>
-          <code>단위 %</code>
+          <span>{t.metricRatioBadge}</span><strong>{t.metricRatioTitle}</strong>
+          <small>{t.metricRatioDesc}</small>
+          <code>{t.metricUnitCode}</code>
         </button>
         <button type="button" onClick={() => onSelect("high_risk_share")}>
-          <span>구성비</span><strong>지역 전체 고위험 격자 구성비</strong>
-          <small>해당 읍면동의 4·5등급 격자 ÷ 상위 지역 전체 4·5등급 격자</small>
-          <code>단위 %</code>
+          <span>{t.metricShareBadge}</span><strong>{t.metricShareTitle}</strong>
+          <small>{t.metricShareDesc}</small>
+          <code>{t.metricUnitCode}</code>
         </button>
       </div>
     </section>
   </div>;
 }
 
-function UsageGuideDialog({ onClose }: { onClose: () => void }) {
+function UsageGuideDialog({ locale = "ko", onClose }: { locale?: Locale; onClose: () => void }) {
+  const t = UI_TEXT[locale];
   const dialogRef = useDialogKeyboard(onClose);
   return <div className="metric-overlay" onMouseDown={(event) => {
     if (event.target === event.currentTarget) onClose();
   }}>
-    <section ref={dialogRef} className="metric-catalog usage-guide detailed" role="dialog" aria-modal="true" aria-label="연안재해 에이전트 사용 방법">
-      <UsageGuideContent onClose={onClose} />
+    <section ref={dialogRef} className="metric-catalog usage-guide detailed" role="dialog" aria-modal="true" aria-label={t.usageGuideAria}>
+      <UsageGuideContent locale={locale} onClose={onClose} />
     </section>
   </div>;
 }
 
-function AdminUserPanel({ region, onClose }: { region: string | null; onClose: () => void }) {
+function AdminUserPanel({ locale = "ko", region, onClose }: { locale?: Locale; region: string | null; onClose: () => void }) {
+  const isEn = locale === "en";
+  const t = UI_TEXT[locale];
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [reportJobs, setReportJobs] = useState<AdminReportJob[]>([]);
@@ -2121,12 +2141,12 @@ function AdminUserPanel({ region, onClose }: { region: string | null; onClose: (
   useEffect(() => {
     api.adminUsers()
       .then(setUsers)
-      .catch((caught) => setError(caught instanceof Error ? caught.message : "사용자 목록을 불러오지 못했습니다."))
+      .catch((caught) => setError(caught instanceof Error ? caught.message : (isEn ? "Failed to load users." : "사용자 목록을 불러오지 못했습니다.")))
       .finally(() => setLoading(false));
     void refreshAuditLogs();
     api.adminReportJobs().then(setReportJobs).catch(() => undefined);
     api.dataQuality(region).then(setDataQuality).catch(() => undefined);
-  }, [region]);
+  }, [region, isEn]);
 
   const createUser = async (event: FormEvent) => {
     event.preventDefault();
@@ -2143,7 +2163,7 @@ function AdminUserPanel({ region, onClose }: { region: string | null; onClose: (
       setRole("user");
       void refreshAuditLogs();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "계정을 추가하지 못했습니다.");
+      setError(caught instanceof Error ? caught.message : (isEn ? "Failed to create user." : "계정을 추가하지 못했습니다."));
     }
   };
 
@@ -2154,7 +2174,7 @@ function AdminUserPanel({ region, onClose }: { region: string | null; onClose: (
       setUsers((current) => current.map((item) => item.id === user.id ? updated : item));
       void refreshAuditLogs();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "계정 상태를 변경하지 못했습니다.");
+      setError(caught instanceof Error ? caught.message : (isEn ? "Failed to update user status." : "계정 상태를 변경하지 못했습니다."));
     }
   };
 
@@ -2168,7 +2188,7 @@ function AdminUserPanel({ region, onClose }: { region: string | null; onClose: (
       setResetPassword("");
       void refreshAuditLogs();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "비밀번호를 재설정하지 못했습니다.");
+      setError(caught instanceof Error ? caught.message : (isEn ? "Failed to reset password." : "비밀번호를 재설정하지 못했습니다."));
     }
   };
 
@@ -2179,71 +2199,71 @@ function AdminUserPanel({ region, onClose }: { region: string | null; onClose: (
   return <div className="admin-overlay" onMouseDown={(event) => {
     if (event.target === event.currentTarget) onClose();
   }}>
-    <section ref={dialogRef} className="admin-panel" role="dialog" aria-modal="true" aria-label="사용자 관리">
-      <header><div><small>ACCESS CONTROL</small><h2>사용자 관리</h2></div><button type="button" onClick={onClose}>닫기</button></header>
+    <section ref={dialogRef} className="admin-panel" role="dialog" aria-modal="true" aria-label={isEn ? "User Management" : "사용자 관리"}>
+      <header><div><small>ACCESS CONTROL</small><h2>{isEn ? "User Management" : "사용자 관리"}</h2></div><button type="button" onClick={onClose}>{t.closeNav}</button></header>
       <form className="admin-create" onSubmit={createUser}>
-        <label><span>새 사용자 아이디</span><input value={username} onChange={(event) => setUsername(event.target.value)} minLength={3} required /></label>
-        <label><span>임시 비밀번호</span><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required /></label>
-        <label><span>권한</span><select value={role} onChange={(event) => setRole(event.target.value as "admin" | "user")}><option value="user">사용자</option><option value="admin">관리자</option></select></label>
-        <button type="submit">계정 추가</button>
+        <label><span>{isEn ? "New Username" : "새 사용자 아이디"}</span><input value={username} onChange={(event) => setUsername(event.target.value)} minLength={3} required /></label>
+        <label><span>{isEn ? "Temporary Password" : "임시 비밀번호"}</span><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required /></label>
+        <label><span>{isEn ? "Role" : "권한"}</span><select value={role} onChange={(event) => setRole(event.target.value as "admin" | "user")}><option value="user">{t.roleUser}</option><option value="admin">{t.roleAdmin}</option></select></label>
+        <button type="submit">{isEn ? "Create Account" : "계정 추가"}</button>
       </form>
       {error && <div className="admin-error" role="alert">{error}</div>}
       <div className="admin-users">
-        {loading && <p>사용자 목록을 불러오는 중입니다.</p>}
+        {loading && <p>{isEn ? "Loading users…" : "사용자 목록을 불러오는 중입니다."}</p>}
         {!loading && users.map((user) => <article key={user.id}>
           <span className="admin-user-avatar">{user.username.slice(0, 1).toUpperCase()}</span>
-          <div><strong>{user.username}</strong><small>{user.role === "admin" ? "관리자" : "사용자"}</small></div>
-          <b className={`admin-user-status ${user.is_active ? "active" : "inactive"}`}>{user.is_active ? "활성" : "비활성"}</b>
-          <button type="button" onClick={() => setResetUserId(user.id)}>비밀번호 재설정</button>
-          <button type="button" aria-label={`${user.username} 계정 ${user.is_active ? "비활성화" : "활성화"}`} onClick={() => toggleUser(user)}>{user.is_active ? "비활성화" : "활성화"}</button>
+          <div><strong>{user.username}</strong><small>{user.role === "admin" ? t.roleAdmin : t.roleUser}</small></div>
+          <b className={`admin-user-status ${user.is_active ? "active" : "inactive"}`}>{user.is_active ? (isEn ? "Active" : "활성") : (isEn ? "Disabled" : "비활성")}</b>
+          <button type="button" onClick={() => setResetUserId(user.id)}>{isEn ? "Reset Password" : "비밀번호 재설정"}</button>
+          <button type="button" aria-label={isEn ? `${user.is_active ? "Disable" : "Enable"} ${user.username}` : `${user.username} 계정 ${user.is_active ? "비활성화" : "활성화"}`} onClick={() => toggleUser(user)}>{user.is_active ? (isEn ? "Disable" : "비활성화") : (isEn ? "Enable" : "활성화")}</button>
         </article>)}
       </div>
       {resetUserId && <form className="admin-password-reset" onSubmit={resetSelectedPassword}>
-        <label><span>새 임시 비밀번호</span><input type="password" minLength={8} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} required /></label>
-        <button type="submit">재설정 적용</button>
-        <button type="button" onClick={() => setResetUserId("")}>취소</button>
+        <label><span>{isEn ? "New Temporary Password" : "새 임시 비밀번호"}</span><input type="password" minLength={8} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} required /></label>
+        <button type="submit">{isEn ? "Apply Reset" : "재설정 적용"}</button>
+        <button type="button" onClick={() => setResetUserId("")}>{t.reportEditorCancel}</button>
       </form>}
-      {dataQuality && <section className="admin-quality" aria-label="데이터 품질 진단">
-        <header><div><small>DATA QUALITY</small><h3>데이터 품질 진단</h3></div><b>{dataQuality.dataset_version || "버전 미확인"}</b></header>
+      {dataQuality && <section className="admin-quality" aria-label={isEn ? "Data Quality Diagnostics" : "데이터 품질 진단"}>
+        <header><div><small>DATA QUALITY</small><h3>{isEn ? "Data Quality Diagnostics" : "데이터 품질 진단"}</h3></div><b>{dataQuality.dataset_version || (isEn ? "Unknown version" : "버전 미확인")}</b></header>
         <div className="quality-summary-grid">
-          <article><span>조회 격자</span><strong>{dataQuality.row_count.toLocaleString()}</strong><small>개</small></article>
-          <article><span>스키마</span><strong>{dataQuality.schema_column_count}</strong><small>개 컬럼</small></article>
-          <article><span>범위 오류</span><strong>{dataQuality.summary.invalid_grade_cells.toLocaleString()}</strong><small>건</small></article>
-          <article className="quality-source-update"><span>최근 자료 갱신</span><strong>{latestDataSource
-            ? new Intl.DateTimeFormat("ko-KR", { year: "numeric", month: "numeric", day: "numeric" }).format(new Date(latestDataSource.modified_at))
-            : "미확인"}</strong><small>{latestDataSource?.name || "원본 파일 정보 없음"}</small></article>
+          <article><span>{isEn ? "Grids" : "조회 격자"}</span><strong>{formatLocaleNumber(dataQuality.row_count, locale)}</strong><small>{isEn ? "cells" : "개"}</small></article>
+          <article><span>{isEn ? "Schema" : "스키마"}</span><strong>{dataQuality.schema_column_count}</strong><small>{isEn ? "cols" : "개 컬럼"}</small></article>
+          <article><span>{isEn ? "Out-of-Range" : "범위 오류"}</span><strong>{formatLocaleNumber(dataQuality.summary.invalid_grade_cells, locale)}</strong><small>{isEn ? "cells" : "건"}</small></article>
+          <article className="quality-source-update"><span>{isEn ? "Last Updated" : "최근 자료 갱신"}</span><strong>{latestDataSource
+            ? formatLocaleDate(latestDataSource.modified_at, locale)
+            : (isEn ? "Unknown" : "미확인")}</strong><small>{latestDataSource?.name || (isEn ? "No source metadata" : "원본 파일 정보 없음")}</small></article>
         </div>
         <div className="quality-missing-list">
-          <h4>결측률 상위 항목</h4>
+          <h4>{isEn ? "Top Missingness Columns" : "결측률 상위 항목"}</h4>
           {dataQuality.columns.filter((item) => item.missing_count > 0).sort((a, b) => b.missing_pct - a.missing_pct).slice(0, 6).map((item) => <div key={item.name}>
-            <span>{item.name.replace("_원자료", "")}</span><i><b style={{ width: `${Math.min(100, item.missing_pct)}%` }} /></i><strong>{item.missing_pct}%</strong><small>{item.missing_count.toLocaleString()}건</small>
+            <span>{item.name.replace("_원자료", "")}</span><i><b style={{ width: `${Math.min(100, item.missing_pct)}%` }} /></i><strong>{item.missing_pct}%</strong><small>{isEn ? `${formatLocaleNumber(item.missing_count, locale)}` : `${item.missing_count.toLocaleString()}건`}</small>
           </div>)}
-          {dataQuality.columns.every((item) => item.missing_count === 0) && <p>확인한 핵심 컬럼에는 결측값이 없습니다.</p>}
+          {dataQuality.columns.every((item) => item.missing_count === 0) && <p>{isEn ? "No missing values in key checked columns." : "확인한 핵심 컬럼에는 결측값이 없습니다."}</p>}
         </div>
         <div className="quality-capabilities">
           {Object.entries(dataQuality.capabilities).map(([key, capability]) => <article className={capability.supported ? "ready" : "blocked"} key={key}>
-            <span>{capability.supported ? "사용 가능" : "데이터 필요"}</span>
-            <strong>{{ time_series: "시계열·버전 비교", spatial_impact: "공간 영향권 분석", scheduled_monitoring: "정기 모니터링" }[key] || key}</strong>
+            <span>{capability.supported ? (isEn ? "Available" : "사용 가능") : (isEn ? "Data Needed" : "데이터 필요")}</span>
+            <strong>{CAPABILITY_LABELS[locale][key] || key}</strong>
             <p>{capability.reason}</p>
           </article>)}
         </div>
       </section>}
-      <section className="admin-jobs" aria-label="보고서 작업 현황">
-        <header><div><small>REPORT QUEUE</small><h3>보고서 작업 현황</h3></div><b>최근 {reportJobs.length}건</b></header>
-        {reportJobs.length === 0 && <p>표시할 보고서 작업이 없습니다.</p>}
+      <section className="admin-jobs" aria-label={isEn ? "Report Job Queue" : "보고서 작업 현황"}>
+        <header><div><small>REPORT QUEUE</small><h3>{isEn ? "Report Job Queue" : "보고서 작업 현황"}</h3></div><b>{isEn ? `Latest ${reportJobs.length}` : `최근 ${reportJobs.length}건`}</b></header>
+        {reportJobs.length === 0 && <p>{isEn ? "No report jobs recorded." : "표시할 보고서 작업이 없습니다."}</p>}
         {reportJobs.map((job) => <article key={job.job_id}>
           <code>{job.job_id}</code>
-          <div><strong>{job.username}</strong><small>{job.region ? displayRegionName(job.region) : "전국"}</small></div>
+          <div><strong>{job.username}</strong><small>{job.region ? displayRegionName(job.region) : t.allRegions}</small></div>
           <span>{job.stage || job.status} · {job.progress}/7</span>
         </article>)}
       </section>
-      <section className="admin-audit" aria-label="접속 및 계정 변경 이력">
-        <header><div><small>AUDIT TRAIL</small><h3>접속·변경 이력</h3></div><b>최근 {auditLogs.length}건</b></header>
-        {auditLogs.length === 0 && <p>기록된 관리자 활동이 없습니다.</p>}
+      <section className="admin-audit" aria-label={isEn ? "Access & Account Audit Log" : "접속 및 계정 변경 이력"}>
+        <header><div><small>AUDIT TRAIL</small><h3>{isEn ? "Audit Trail" : "접속·변경 이력"}</h3></div><b>{isEn ? `Latest ${auditLogs.length}` : `최근 ${auditLogs.length}건`}</b></header>
+        {auditLogs.length === 0 && <p>{isEn ? "No admin activity recorded." : "기록된 관리자 활동이 없습니다."}</p>}
         {auditLogs.map((entry) => <article key={entry.id}>
           <span className={`audit-mark ${entry.action.endsWith("failed") ? "failed" : ""}`} />
-          <div><strong>{auditActionLabel(entry.action)}</strong><small>{entry.ip_address || "내부 시스템"}</small></div>
-          <time>{formatHistoryTime(entry.created_at)}</time>
+          <div><strong>{auditActionLabel(entry.action, locale)}</strong><small>{entry.ip_address || (isEn ? "Internal" : "내부 시스템")}</small></div>
+          <time>{formatHistoryTime(entry.created_at, locale)}</time>
         </article>)}
       </section>
     </section>
@@ -2251,6 +2271,7 @@ function AdminUserPanel({ region, onClose }: { region: string | null; onClose: (
 }
 
 function AnalysisHistoryPanel({
+  locale = "ko",
   entries,
   loading,
   error,
@@ -2258,6 +2279,7 @@ function AnalysisHistoryPanel({
   onRestore,
   onDelete,
 }: {
+  locale?: Locale;
   entries: ConversationSummary[];
   loading: boolean;
   error: string;
@@ -2265,6 +2287,7 @@ function AnalysisHistoryPanel({
   onRestore: (id: string) => void;
   onDelete: (id: string) => Promise<void>;
 }) {
+  const t = UI_TEXT[locale];
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const dialogRef = useDialogKeyboard(onClose);
@@ -2282,41 +2305,41 @@ function AnalysisHistoryPanel({
   return <div className="history-overlay" role="presentation" onMouseDown={(event) => {
     if (event.target === event.currentTarget) onClose();
   }}>
-    <aside ref={dialogRef} className="history-panel left-drawer" role="dialog" aria-label="분석 작업 이력" aria-modal="true">
+    <aside ref={dialogRef} className="history-panel left-drawer" role="dialog" aria-label={t.historyPanelAria} aria-modal="true">
       <header>
-        <div><span><History size={18} /></span><div><small>ANALYSIS LEDGER</small><h2>분석 작업 이력</h2></div></div>
-        <button type="button" aria-label="분석 작업 이력 닫기" onClick={onClose}>닫기</button>
+        <div><span><History size={18} /></span><div><small>ANALYSIS LEDGER</small><h2>{t.historyTitle}</h2></div></div>
+        <button type="button" aria-label={t.historyCloseAria} onClick={onClose}>{t.closeNav}</button>
       </header>
-      <div className="history-summary"><strong>{entries.length}</strong><span>개의 대화 세션이 저장되어 있습니다.</span></div>
+      <div className="history-summary"><strong>{entries.length}</strong><span>{t.historyCountSuffix}</span></div>
       <div className="history-list">
-        {loading && <div className="history-state"><span className="status-spinner" /> 대화 세션을 불러오는 중입니다.</div>}
+        {loading && <div className="history-state"><span className="status-spinner" /> {t.historyLoading}</div>}
         {error && <div className="history-state error"><CircleAlert size={15} /> {error}</div>}
-        {!loading && !error && entries.length === 0 && <div className="history-state">아직 저장된 대화 세션이 없습니다.</div>}
+        {!loading && !error && entries.length === 0 && <div className="history-state">{t.historyEmpty}</div>}
         {!loading && entries.map((entry) => <article className="history-entry conversation" key={entry.id}>
           <div className="history-entry-top">
-            <time>{formatHistoryTime(entry.updated_at)}</time>
+            <time>{formatHistoryTime(entry.updated_at, locale)}</time>
           </div>
           <h3>{displayRegionText(entry.title, entry.region ? [entry.region] : [])}</h3>
           {entry.region && <p className="history-region"><MapPinned size={12} /> {displayRegionName(entry.region)}</p>}
           {entry.summary && <p className="history-copy">{entry.summary}</p>}
           <footer>
-            <span>메시지 {entry.message_count}개</span>
+            <span>{t.historyMsgCount(entry.message_count)}</span>
             {confirmDeleteId === entry.id ? <>
-              <button type="button" className="history-cancel" onClick={() => setConfirmDeleteId(null)}>취소</button>
+              <button type="button" className="history-cancel" onClick={() => setConfirmDeleteId(null)}>{t.reportEditorCancel}</button>
               <button
                 type="button"
                 className="history-delete confirm"
-                aria-label="대화 삭제 확인"
+                aria-label={locale === "en" ? "Confirm delete conversation" : "대화 삭제 확인"}
                 disabled={deletingId === entry.id}
                 onClick={() => handleDelete(entry.id)}
-              >{deletingId === entry.id ? "삭제 중" : "삭제 확인"}</button>
+              >{deletingId === entry.id ? t.historyDeleting : t.historyDeleteConfirm}</button>
             </> : <button
               type="button"
               className="history-delete"
-              aria-label="대화 삭제"
+              aria-label={locale === "en" ? "Delete conversation" : "대화 삭제"}
               onClick={() => setConfirmDeleteId(entry.id)}
-            >삭제</button>}
-            <button type="button" className="history-continue" aria-label="대화 이어서 열기" onClick={() => onRestore(entry.id)}>이어서 대화</button>
+            >{t.historyDelete}</button>}
+            <button type="button" className="history-continue" aria-label={locale === "en" ? "Resume conversation" : "대화 이어서 열기"} onClick={() => onRestore(entry.id)}>{t.historyResume}</button>
           </footer>
         </article>)}
       </div>
@@ -2324,40 +2347,46 @@ function AnalysisHistoryPanel({
   </div>;
 }
 
-function formatHistoryTime(value: string) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "시간 정보 없음" : date.toLocaleString("ko-KR", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+function formatHistoryTime(value: string, locale: Locale = "ko") {
+  return formatLocaleDateTime(value, locale);
 }
 
-function Welcome({ region, onSelect }: { region: string | null; onSelect: (value: string) => void }) {
+function Welcome({
+  locale = "ko",
+  region,
+  onSelect,
+}: {
+  locale?: Locale;
+  region: string | null;
+  onSelect: (value: string) => void;
+}) {
+  const t = UI_TEXT[locale];
+  const starters = STARTERS[locale];
   return <div className="welcome">
     <div className="welcome-status">
       <span><i /> ANALYSIS READY</span>
-      <b><MapPinned size={12} /> {region || "전국"}</b>
+      <b><MapPinned size={12} /> {region || t.allRegions}</b>
       <em>DuckDB + GPKG</em>
     </div>
     <div className="welcome-hero">
       <div className="welcome-copy">
         <span className="welcome-kicker">COASTAL ANALYSIS COPILOT</span>
-        <h2>질문에서 근거 있는<br />보고서까지.</h2>
-        <p><strong>{region || "전국"}</strong>의 원자료를 대화로 조회하고, 지도와 수치 근거를 한 흐름에서 확인하세요.</p>
+        <h2>{t.welcomeHeadlineTop}<br />{t.welcomeHeadlineBottom}</h2>
+        <p>{t.welcomeBodyPrefix}<strong>{region || t.allRegions}</strong>{t.welcomeBodySuffix}</p>
       </div>
     </div>
     <div className="starter-grid">
-      <button onClick={() => onSelect(STARTERS[0])}><span className="starter-number">01</span><Database size={19} /><span><strong>데이터 질의</strong><small>고위험 지역 순위를 실제 값으로 비교</small></span><ArrowUp size={14} /></button>
-      <button onClick={() => onSelect(STARTERS[1])}><span className="starter-number">02</span><FileChartColumn size={19} /><span><strong>요인 분석</strong><small>위험성·노출성·취약성 근거 탐색</small></span><ArrowUp size={14} /></button>
-      <button onClick={() => onSelect(STARTERS[2])}><span className="starter-number">03</span><Sparkles size={19} /><span><strong>/보고서작성</strong><small>지도·그래프·검증 보고서 자동 생성</small></span><ArrowUp size={14} /></button>
+      <button onClick={() => onSelect(starters[0])}><span className="starter-number">01</span><Database size={19} /><span><strong>{t.starterCards[0].title}</strong><small>{t.starterCards[0].desc}</small></span><ArrowUp size={14} /></button>
+      <button onClick={() => onSelect(starters[1])}><span className="starter-number">02</span><FileChartColumn size={19} /><span><strong>{t.starterCards[1].title}</strong><small>{t.starterCards[1].desc}</small></span><ArrowUp size={14} /></button>
+      <button onClick={() => onSelect(starters[2])}><span className="starter-number">03</span><Sparkles size={19} /><span><strong>{t.starterCards[2].title}</strong><small>{t.starterCards[2].desc}</small></span><ArrowUp size={14} /></button>
     </div>
   </div>;
 }
 
 function ChatTurn({
   message,
+  locale = "ko",
+  demoMode = false,
   region,
   materialSelected,
   selectedMaterialIds,
@@ -2374,6 +2403,8 @@ function ChatTurn({
   onKeepSpatialLayer,
 }: {
   message: ChatMessage;
+  locale?: Locale;
+  demoMode?: boolean;
   region: string | null;
   materialSelected: boolean;
   selectedMaterialIds: string[];
@@ -2395,23 +2426,26 @@ function ChatTurn({
   onOpenSpatialOperation: (operation: SpatialOperationResult) => void;
   onKeepSpatialLayer: (operation: SpatialOperationResult) => void;
 }) {
+  const t = UI_TEXT[locale];
   const user = message.role === "user";
   return <article className={`chat-turn ${user ? "user-turn" : "assistant-turn"}`}>
     <div className="turn-body">
-      <div className="turn-meta"><strong>{user ? "나" : "연안재해 에이전트"}</strong></div>
+      <div className="turn-meta"><strong>{user ? t.userLabel : t.agentName}</strong></div>
       {message.kind === "text" && <p className="plain-message">{message.text}</p>}
       {message.kind === "loading" && <LoadingMessage
-        text={message.text || "처리 중입니다."}
+        locale={locale}
+        text={message.text || t.loadingDefault}
         startedAt={message.startedAt}
         onCancel={message.queryRequest ? onCancelQuery : undefined}
       />}
       {message.kind === "error" && <div className="message-error">
         <CircleAlert size={17} /> <span>{message.text}</span>
         {message.queryRequest && <button type="button" onClick={() => void onRetryQuery()}>
-          <RotateCcw size={14} /> 질의 다시 시도
+          <RotateCcw size={14} /> {t.retryQuery}
         </button>}
       </div>}
       {message.kind === "query" && message.query && <QueryMessage
+        locale={locale}
         result={message.query}
         analysisContext={message.analysisContext}
         materialSelected={materialSelected}
@@ -2425,12 +2459,14 @@ function ChatTurn({
         onKeepSpatialLayer={onKeepSpatialLayer}
       />}
       {message.kind === "comparison" && message.comparison && <ComparisonMessage
+        locale={locale}
         result={message.comparison}
         materialSelected={materialSelected}
         onToggleMaterial={onToggleMaterial}
         onOpenMap={onOpenMap}
       />}
       {message.kind === "spatial" && message.spatial && <SpatialSelectionMessage
+        locale={locale}
         result={message.spatial}
         materialSelected={materialSelected}
         onToggleMaterial={onToggleMaterial}
@@ -2438,6 +2474,8 @@ function ChatTurn({
       />}
       {message.kind === "report" && message.report && (
         <ReportMessage
+          locale={locale}
+          demoMode={demoMode}
           job={message.report}
           preview={message.preview || ""}
           provenance={message.provenance || []}
@@ -2453,14 +2491,17 @@ function ChatTurn({
 }
 
 function LoadingMessage({
+  locale = "ko",
   text,
   startedAt,
   onCancel,
 }: {
+  locale?: Locale;
   text: string;
   startedAt?: number;
   onCancel?: () => void;
 }) {
+  const t = UI_TEXT[locale];
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     if (!startedAt) return;
@@ -2471,81 +2512,85 @@ function LoadingMessage({
   }, [startedAt]);
   return <div className="thinking">
     <span><i /><i /><i /></span>
-    <p>{text}{startedAt ? ` · ${elapsed}초` : ""}</p>
-    {onCancel && <button type="button" aria-label="질의 중단" onClick={onCancel}>
-      <Square size={12} /> 중단
+    <p>{text}{startedAt ? ` · ${elapsed}${t.elapsedUnit}` : ""}</p>
+    {onCancel && <button type="button" aria-label={t.cancelQueryAria} onClick={onCancel}>
+      <Square size={12} /> {t.cancelQuery}
     </button>}
   </div>;
 }
 
 export function SpatialSelectionMessage({
+  locale = "ko",
   result,
   materialSelected,
   onToggleMaterial,
   onOpenMap,
 }: {
+  locale?: Locale;
   result: SpatialSelectionAnalysis;
   materialSelected: boolean;
   onToggleMaterial: () => void;
   onOpenMap: (region: string | null, context?: string, grades?: string[], focusNames?: string[], metricId?: string) => void;
 }) {
+  const t = UI_TEXT[locale];
+  const numLocale = locale === "en" ? "en-US" : "ko-KR";
   const mcpCharts = result.mcp
     ? (result.mcp.charts?.length ? result.mcp.charts : [result.mcp])
     : [];
   const [selectionChart, setSelectionChart] = useState(0);
   const activeChart = mcpCharts[selectionChart] || mcpCharts[0];
   return <div className="spatial-selection-message">
-    <div className="grounding-line"><Check size={14} /> GPKG 공간 교차 결과</div>
-    <h3>사용자 지정 영역 분석</h3>
+    <div className="grounding-line"><Check size={14} /> {t.selectionCardBadge}</div>
+    <h3>{t.selectionCardTitle}</h3>
     <p>{result.summary}</p>
     {result.analysis?.narrative && <p className="selection-analysis-copy">{result.analysis.narrative}</p>}
     <div className="spatial-selection-stats">
-      <div><span>선택 격자</span><strong>{result.stats.selected_count.toLocaleString()}개</strong></div>
-      <div><span>평균 등급</span><strong>{result.stats.average_grade ?? "-"}</strong></div>
-      <div><span>4·5등급</span><strong>{result.stats.high_risk_count.toLocaleString()}개 · {result.stats.high_risk_pct}%</strong></div>
+      <div><span>{t.selectionSelectedGrids}</span><strong>{locale === "en" ? result.stats.selected_count.toLocaleString(numLocale) : `${result.stats.selected_count.toLocaleString(numLocale)}개`}</strong></div>
+      <div><span>{t.selectionAvgGrade}</span><strong>{result.stats.average_grade ?? "-"}</strong></div>
+      <div><span>{t.selectionHighRisk}</span><strong>{locale === "en" ? `${result.stats.high_risk_count.toLocaleString(numLocale)} · ${result.stats.high_risk_pct}%` : `${result.stats.high_risk_count.toLocaleString(numLocale)}개 · ${result.stats.high_risk_pct}%`}</strong></div>
     </div>
     {result.overlaps.length > 0 && <div className="spatial-selection-overlaps">
       {result.overlaps.slice(0, 5).map((item) => <span key={item.metric_id}>{item.label} <b>{item.high_risk_pct}%</b></span>)}
     </div>}
     {result.analysis?.drivers.length > 0 && <div className="selection-driver-table">
-      <div><span>주요 원인</span><span>선택 평균</span><span>비교 기준</span><span>격차</span></div>
+      <div><span>{t.selectionMainDrivers}</span><span>{t.selectionSelectedMean}</span><span>{t.selectionCompareBaseline}</span><span>{t.selectionGap}</span></div>
       {result.analysis.drivers.map((driver) => <div key={driver.factor}>
         <strong>{driver.factor}<small>{driver.group}</small></strong>
         <b>{driver.selected_mean}{driver.unit}</b>
-        <span>지역 평균 {driver.region_mean}{driver.unit}</span>
+        <span>{t.selectionRegionMean(`${driver.region_mean}${driver.unit}`)}</span>
         <em>{driver.difference_pct_point >= 0 ? "+" : ""}{driver.difference_pct_point}%p</em>
       </div>)}
     </div>}
     {result.mcp && <div className="selection-mcp-result">
       <small className="mcp-dataset-scope">
-        <Sparkles size={12} /> 선택 영역 {(
-          result.mcp.dataset?.selection?.selected_count
-          ?? result.stats.selected_count
-        ).toLocaleString()}개 격자 원자료 기반 MCP 시각화
+        <Sparkles size={12} /> {t.selectionMcpScope(
+          result.mcp.dataset?.selection?.selected_count ?? result.stats.selected_count,
+        )}
       </small>
-      {mcpCharts.length > 1 && <div className="mcp-chart-tabs" role="tablist" aria-label="선택 영역 MCP 시각화">
+      {mcpCharts.length > 1 && <div className="mcp-chart-tabs" role="tablist" aria-label={t.selectionMcpTabAria}>
         {mcpCharts.map((chart, index) => <button
           key={`${chart.chart}-${chart.chart_url}`}
           type="button"
           role="tab"
           aria-selected={selectionChart === index}
           onClick={() => setSelectionChart(index)}
-        >{mcpChartLabel(chart.chart)}</button>)}
+        >{mcpChartLabel(chart.chart, locale)}</button>)}
       </div>}
-      {activeChart && <img src={activeChart.chart_url} alt={`선택 영역 MCP ${mcpChartLabel(activeChart.chart)}`} />}
+      {activeChart && <img src={activeChart.chart_url} alt={`MCP ${mcpChartLabel(activeChart.chart, locale)}`} />}
       {activeChart?.reason && <p className="mcp-chart-reason">{activeChart.reason}</p>}
     </div>}
     <div className="message-actions">
-      <button onClick={() => onOpenMap(result.region, "저장된 사용자 영역 분석", [], [], result.metric.id)}><MapPinned size={14} /> 공간분석 열기</button>
+      <button onClick={() => onOpenMap(result.region, t.selectionMapContext, [], [], result.metric.id)}><MapPinned size={14} /> {t.selectionOpenSpatial}</button>
       <button className={materialSelected ? "selected" : ""} onClick={onToggleMaterial}>
         {materialSelected ? <BookMarked size={14} /> : <BookmarkPlus size={14} />}
-        {materialSelected ? "보고서 자료에서 제외" : "보고서 자료에 추가"}
+        {materialSelected ? t.selectionExcludeReport : t.selectionAddReport}
       </button>
     </div>
   </div>;
 }
 
 function QueryMessage({
+  locale = "ko",
   result,
   analysisContext,
   materialSelected,
@@ -2558,6 +2603,7 @@ function QueryMessage({
   onOpenSpatialOperation,
   onKeepSpatialLayer,
 }: {
+  locale?: Locale;
   result: QueryResult;
   analysisContext?: AnalysisContext;
   materialSelected: boolean;
@@ -2570,6 +2616,9 @@ function QueryMessage({
   onOpenSpatialOperation: (operation: SpatialOperationResult) => void;
   onKeepSpatialLayer: (operation: SpatialOperationResult) => void;
 }) {
+  const t = UI_TEXT[locale];
+  const isEn = locale === "en";
+  const numLocale = isEn ? "en-US" : "ko-KR";
   const table = result.results.find((item) => item.columns.length && item.rows.length);
   const [mcpAnalysis, setMcpAnalysis] = useState<McpAnalysisResult | null>(null);
   const [selectedMcpChart, setSelectedMcpChart] = useState(0);
@@ -2593,7 +2642,7 @@ function QueryMessage({
   const [useGridData, setUseGridData] = useState(false);
   const [gridColumns, setGridColumns] = useState<string[] | null>(null);
   const [gridColumnsError, setGridColumnsError] = useState("");
-  const gridNumericColumns = (gridColumns || []).filter((column) => column !== "지역");
+  const gridNumericColumns = (gridColumns || []).filter((column) => column !== "지역" && column !== "Region");
   const activeColumns = useGridData && gridColumns ? gridColumns : tableColumns;
   const activeNumericColumns = useGridData && gridColumns ? gridNumericColumns : numericColumns;
   const numericXRequired = ["scatter", "histogram", "correlation_heatmap"].includes(
@@ -2621,11 +2670,11 @@ function QueryMessage({
       setGridColumnsError("");
       setUseGridData(true);
       setCustomX(columns[0] || "");
-      setCustomY(columns.find((column) => column !== "지역") || "");
+      setCustomY(columns.find((column) => column !== "지역" && column !== "Region") || "");
       setCustomGroup("");
     } catch (error) {
       setGridColumnsError(
-        error instanceof Error ? error.message : "평가항목 목록을 불러오지 못했습니다.",
+        error instanceof Error ? error.message : t.mcpGridColumnsError,
       );
     }
   };
@@ -2664,7 +2713,7 @@ function QueryMessage({
       setSelectedMcpChart(0);
       if (chartSpec) setMcpSettingsOpen(false);
     } catch (error) {
-      setMcpError(error instanceof Error ? error.message : "MCP 분석에 실패했습니다.");
+      setMcpError(error instanceof Error ? error.message : t.mcpFailed);
     } finally {
       setMcpLoading(false);
     }
@@ -2691,8 +2740,8 @@ function QueryMessage({
         spec.group_column = groupColumn;
       }
     }
-    spec.x_label = mcpAxisLabel(spec.x_column);
-    spec.y_label = mcpAxisLabel(spec.y_column);
+    spec.x_label = mcpAxisLabel(spec.x_column, locale);
+    spec.y_label = mcpAxisLabel(spec.y_column, locale);
     void runMcpAnalysis(spec);
   };
 
@@ -2713,7 +2762,7 @@ function QueryMessage({
       || !activeMcpChart.evidence
       || activeMcpChart.grounded !== true
     ) return;
-    const chartLabel = mcpChartLabel(activeMcpChart.chart);
+    const chartLabel = mcpChartLabel(activeMcpChart.chart, locale);
     onToggleMcpMaterial({
       source_id: activeMcpSourceId,
       question: result.question,
@@ -2737,90 +2786,90 @@ function QueryMessage({
   return <div className="query-message">
     <div className="grounding-line">
       {result.grounded ? <Check size={14} /> : <CircleAlert size={14} />}
-      {result.grounded ? "조회 결과와 수치 대조 완료" : "수치 확인이 필요한 답변"}
+      {result.grounded ? t.groundedBadge : t.ungroundedBadge}
     </div>
     <p className="answer-copy">{displayRegionText(result.answer, result.region ? [result.region] : [])}</p>
-    <InlineQueryAnalysis results={result.results} />
-    {spatialOperations.length > 0 && <section className="query-spatial-results" aria-label="질문 연계 공간 레이어">
-      <header><MapPinned size={14} /><strong>질문 연계 공간 레이어</strong></header>
+    <InlineQueryAnalysis locale={locale} results={result.results} />
+    {spatialOperations.length > 0 && <section className="query-spatial-results" aria-label={t.linkedSpatialTitle}>
+      <header><MapPinned size={14} /><strong>{t.linkedSpatialTitle}</strong></header>
       {spatialOperations.map((operation) => <article key={operation.operation_id}>
-        <div><strong>{operation.name}</strong><small>{operation.stats.feature_count.toLocaleString()}개 격자</small></div>
-        <button type="button" onClick={() => onOpenSpatialOperation(operation)}>지도에서 보기</button>
-        <button type="button" onClick={() => onKeepSpatialLayer(operation)}>임시 레이어 저장</button>
+        <div><strong>{operation.name}</strong><small>{t.gridCountUnit(operation.stats.feature_count)}</small></div>
+        <button type="button" onClick={() => onOpenSpatialOperation(operation)}>{t.viewOnMap}</button>
+        <button type="button" onClick={() => onKeepSpatialLayer(operation)}>{t.saveTempLayer}</button>
       </article>)}
     </section>}
     <div className="query-actions">
-      <button type="button" aria-label="답변과 SQL 복사" onClick={onCopy}>
-        <Copy size={14} /> 복사
+      <button type="button" aria-label={t.copySqlAria} onClick={onCopy}>
+        <Copy size={14} /> {t.copy}
       </button>
-      <button type="button" aria-label="질의 다시 시도" onClick={onRetry}>
-        <RotateCcw size={14} /> 다시 실행
+      <button type="button" aria-label={t.rerunAria} onClick={onRetry}>
+        <RotateCcw size={14} /> {t.rerun}
       </button>
       <button
         className={`material-toggle ${materialSelected ? "selected" : ""}`}
         aria-label={
           !result.grounded
-            ? "검증 실패 답변은 보고서에 추가할 수 없습니다"
-            : materialSelected ? "보고서에서 제외" : "보고서에 추가"
+            ? t.unverifiedReportAria
+            : materialSelected ? t.removeReportAria : t.addReportAria
         }
         disabled={!result.grounded}
         onClick={onToggleMaterial}
       >
         {materialSelected ? <BookMarked size={14} /> : <BookmarkPlus size={14} />}
         {!result.grounded
-          ? "검증 실패"
-          : materialSelected ? "보고서에 담김" : "보고서에 추가"}
+          ? t.unverifiedLabel
+          : materialSelected ? t.addedToReport : t.addToReport}
       </button>
       {table && <button
         className="mcp-analysis-trigger"
-        aria-label="MCP 고급 분석"
+        aria-label={t.mcpTrigger}
         disabled={mcpLoading}
         onClick={() => void runMcpAnalysis()}
       >
         <Sparkles size={14} />
-        {mcpLoading ? "MCP 분석 중…" : "MCP 고급 분석"}
+        {mcpLoading ? t.mcpRunning : t.mcpTrigger}
       </button>}
       {table && <button
         className={`mcp-settings-trigger ${mcpSettingsOpen ? "active" : ""}`}
-        aria-label="MCP 시각화 직접 설정"
+        aria-label={t.mcpCustomAria}
         disabled={mcpLoading}
         onClick={() => setMcpSettingsOpen((open) => !open)}
       >
         <FileChartColumn size={14} />
-        직접 설정
+        {t.mcpCustomTrigger}
       </button>}
     </div>
     {table && mcpSettingsOpen && <section
       className="mcp-chart-builder"
       role="group"
-      aria-label="MCP 시각화 설정"
+      aria-label={t.mcpSettingsGroupAria}
     >
       <header>
         <div>
           <small>CUSTOM VISUALIZATION</small>
-          <strong>조회 열로 그래프 설계</strong>
+          <strong>{t.mcpBuilderTitle}</strong>
         </div>
         <button
           type="button"
-          aria-label="MCP 시각화 설정 닫기"
+          aria-label={t.mcpCloseAria}
           onClick={() => setMcpSettingsOpen(false)}
         ><X size={16} /></button>
       </header>
       {result.region && <label className="mcp-grid-toggle">
         <input
           type="checkbox"
-          aria-label="평가항목 원자료로 그리기"
+          aria-label={t.mcpGridToggleAria}
           checked={useGridData}
           onChange={() => void toggleGridData()}
         />
-        <span>평가항목 원자료로 그리기 — 강풍·강우·고령인구 등 25종을 X·Y축으로 사용</span>
+        <span>{t.mcpGridToggleLabel}</span>
       </label>}
       {gridColumnsError && <p className="mcp-analysis-error">{gridColumnsError}</p>}
       <div className="mcp-chart-fields">
         <label>
-          <span>그래프 유형</span>
+          <span>{t.mcpChartType}</span>
           <select
-            aria-label="그래프 유형"
+            aria-label={t.mcpChartType}
             value={customChart}
             onChange={(event) => {
               const nextChart = event.target.value as McpChartSpec["chart"];
@@ -2833,22 +2882,22 @@ function QueryMessage({
               }
             }}
           >
-            <option value="bar">막대</option>
-            <option value="stacked_bar">누적 막대</option>
-            <option value="line">선</option>
-            <option value="area">영역</option>
-            <option value="scatter">산점도</option>
-            <option value="histogram">히스토그램</option>
-            <option value="boxplot">상자수염</option>
-            <option value="violin">바이올린</option>
-            <option value="correlation_heatmap">상관관계 히트맵</option>
-            <option value="pivot_heatmap">피벗 히트맵</option>
+            <option value="bar">{isEn ? "Bar" : "막대"}</option>
+            <option value="stacked_bar">{isEn ? "Stacked Bar" : "누적 막대"}</option>
+            <option value="line">{isEn ? "Line" : "선"}</option>
+            <option value="area">{isEn ? "Area" : "영역"}</option>
+            <option value="scatter">{isEn ? "Scatter" : "산점도"}</option>
+            <option value="histogram">{isEn ? "Histogram" : "히스토그램"}</option>
+            <option value="boxplot">{isEn ? "Box Plot" : "상자수염"}</option>
+            <option value="violin">{isEn ? "Violin" : "바이올린"}</option>
+            <option value="correlation_heatmap">{isEn ? "Correlation Heatmap" : "상관관계 히트맵"}</option>
+            <option value="pivot_heatmap">{isEn ? "Pivot Heatmap" : "피벗 히트맵"}</option>
           </select>
         </label>
         <label>
-          <span>X축</span>
+          <span>{t.mcpXAxis}</span>
           <select
-            aria-label="X축"
+            aria-label={t.mcpXAxis}
             value={customX}
             onChange={(event) => setCustomX(event.target.value)}
           >
@@ -2858,9 +2907,9 @@ function QueryMessage({
           </select>
         </label>
         {customChart !== "histogram" && <label>
-          <span>Y축</span>
+          <span>{t.mcpYAxis}</span>
           <select
-            aria-label="Y축"
+            aria-label={t.mcpYAxis}
             value={customY}
             onChange={(event) => setCustomY(event.target.value)}
           >
@@ -2868,36 +2917,36 @@ function QueryMessage({
           </select>
         </label>}
         {["stacked_bar", "line", "area", "scatter", "pivot_heatmap"].includes(customChart) && <label>
-          <span>그룹</span>
+          <span>{t.mcpGroup}</span>
           <select
-            aria-label="그룹"
+            aria-label={t.mcpGroup}
             value={customGroup}
             onChange={(event) => setCustomGroup(event.target.value)}
           >
-            <option value="">선택 안 함</option>
+            <option value="">{t.mcpNone}</option>
             {activeColumns.map((column) => <option key={column} value={column}>{column}</option>)}
           </select>
         </label>}
         {["bar", "stacked_bar", "line", "area", "pivot_heatmap"].includes(customChart) && <label>
-          <span>집계</span>
+          <span>{t.mcpAggregation}</span>
           <select
-            aria-label="집계"
+            aria-label={t.mcpAggregation}
             value={customAggregation}
             onChange={(event) => setCustomAggregation(
               event.target.value as NonNullable<McpChartSpec["aggregation"]>,
             )}
           >
-            <option value="mean">평균</option>
-            <option value="sum">합계</option>
-            <option value="count">개수</option>
-            <option value="min">최솟값</option>
-            <option value="max">최댓값</option>
-            <option value="median">중앙값</option>
+            <option value="mean">{isEn ? "Mean" : "평균"}</option>
+            <option value="sum">{isEn ? "Sum" : "합계"}</option>
+            <option value="count">{isEn ? "Count" : "개수"}</option>
+            <option value="min">{isEn ? "Min" : "최솟값"}</option>
+            <option value="max">{isEn ? "Max" : "최댓값"}</option>
+            <option value="median">{isEn ? "Median" : "중앙값"}</option>
           </select>
         </label>}
       </div>
       <footer>
-        <p>축 제목에는 원자료 단위가 자동으로 함께 표기됩니다.</p>
+        <p>{t.mcpUnitsNote}</p>
         <button
           type="button"
           disabled={mcpLoading || !customX || (
@@ -2906,7 +2955,7 @@ function QueryMessage({
           onClick={runCustomMcpAnalysis}
         >
           <Sparkles size={14} />
-          선택한 그래프 생성
+          {t.mcpCreateChart}
         </button>
       </footer>
     </section>}
@@ -2914,40 +2963,40 @@ function QueryMessage({
     {mcpAnalysis && <section className="mcp-analysis-result">
       <header>
         <span><Sparkles size={15} /></span>
-        <div><small>DATA-ANALYZE MCP · {mcpAnalysis.tools_available} TOOLS</small><strong>MCP 추천 시각화</strong></div>
+        <div><small>DATA-ANALYZE MCP · {mcpAnalysis.tools_available} TOOLS</small><strong>{t.mcpRecommendedTitle}</strong></div>
       </header>
       {mcpAnalysis.dataset && <p className="mcp-dataset-scope">
         <Database size={12} /> {mcpAnalysis.dataset.source === "duckdb_selected_grid"
-          ? `선택 영역 ${(mcpAnalysis.dataset.selection?.selected_count ?? mcpAnalysis.dataset.row_count).toLocaleString()}개 격자 원자료 기반`
+          ? t.mcpScopeSelected(mcpAnalysis.dataset.selection?.selected_count ?? mcpAnalysis.dataset.row_count)
           : mcpAnalysis.dataset.source === "duckdb_grid_raw"
-            ? `${result.region ? `${result.region} ` : ""}격자 원자료 ${mcpAnalysis.dataset.row_count.toLocaleString()}행 기반`
-            : `답변 결과표 ${mcpAnalysis.dataset.row_count.toLocaleString()}행 기반`}
+            ? t.mcpScopeGrid(result.region ? `${result.region} ` : "", mcpAnalysis.dataset.row_count)
+            : t.mcpScopeTable(mcpAnalysis.dataset.row_count)}
       </p>}
-      {mcpCharts.length > 1 && <div className="mcp-chart-tabs" role="tablist" aria-label="MCP 시각화 선택">
+      {mcpCharts.length > 1 && <div className="mcp-chart-tabs" role="tablist" aria-label={t.mcpSelectTabAria}>
         {mcpCharts.map((chart, index) => <button
           key={`${chart.chart}-${chart.chart_url}`}
           type="button"
           role="tab"
           aria-selected={selectedMcpChart === index}
           onClick={() => setSelectedMcpChart(index)}
-        >{mcpChartLabel(chart.chart)}</button>)}
+        >{mcpChartLabel(chart.chart, locale)}</button>)}
       </div>}
       {activeMcpChart && <>
-        <img src={activeMcpChart.chart_url} alt={`MCP ${mcpChartLabel(activeMcpChart.chart)}`} />
+        <img src={activeMcpChart.chart_url} alt={`MCP ${mcpChartLabel(activeMcpChart.chart, locale)}`} />
         {activeMcpChart.analysis && <div className="mcp-grounded-analysis">
-          <small><Check size={13} /> 실제 데이터 기반 분석</small>
+          <small><Check size={13} /> {t.mcpGroundedAnalysis}</small>
           <p>{activeMcpChart.analysis}</p>
         </div>}
         <p className="mcp-chart-reason">{activeMcpChart.reason}</p>
         <div className="mcp-chart-actions">
           <button
             type="button"
-            aria-label="현재 MCP 차트 다운로드"
+            aria-label={t.mcpDownloadPngAria}
             onClick={() => downloadInBrowser(
               activeMcpChart.chart_url,
               activeMcpChart.asset_name || `mcp-${activeMcpChart.chart}.png`,
             )}
-          ><ArrowDownToLine size={14} /> PNG 다운로드</button>
+          ><ArrowDownToLine size={14} /> {t.mcpDownloadPng}</button>
           {activeMcpChart.grounded === true
           && activeMcpChart.asset_name
           && activeMcpChart.analysis
@@ -2955,30 +3004,25 @@ function QueryMessage({
           && <button
             type="button"
             className={`mcp-report-toggle ${activeMcpSelected ? "selected" : ""}`}
-            aria-label={
-              activeMcpSelected
-                ? "현재 MCP 차트를 보고서에서 제외"
-                : "현재 MCP 차트를 보고서에 추가"
-            }
+            aria-label={activeMcpSelected ? t.mcpRemoveChartAria : t.mcpAddChartAria}
             onClick={toggleActiveMcpMaterial}
           >
             {activeMcpSelected
               ? <BookMarked size={14} />
               : <BookmarkPlus size={14} />}
-            {activeMcpSelected ? "보고서 자료에 담김" : "현재 그래프를 보고서에 추가"}
+            {activeMcpSelected ? t.mcpAddedChart : t.mcpAddChart}
           </button>}
         </div>
       </>}
       <footer>
         {mcpAnalysis.dataset?.source === "duckdb_grid_raw" && <span className="mcp-dataset-scope">
-          DuckDB 격자 원자료 {mcpAnalysis.dataset.row_count.toLocaleString()}행 ·{" "}
-          {mcpAnalysis.dataset.column_count}열 확장 분석
+          {t.mcpFooterGrid(mcpAnalysis.dataset.row_count, mcpAnalysis.dataset.column_count)}
         </span>}
         {mcpAnalysis.tool_calls.map((tool) => <code key={tool}>{tool}</code>)}
       </footer>
     </section>}
     {result.results.map((table, index) => <div className="inline-table" key={index}>
-      <div className="card-title"><Database size={15} /> 원본 조회 결과</div>
+      <div className="card-title"><Database size={15} /> {t.rawQueryResults}</div>
       <div className="table-scroll"><table><thead><tr>
         {table.columns.map((column) => <th key={column}>{column}</th>)}
       </tr></thead><tbody>
@@ -2988,13 +3032,14 @@ function QueryMessage({
       </tbody></table></div>
     </div>)}
     <details className="sql-evidence">
-      <summary><Database size={14} /> 실행 SQL {result.queries.length}개 보기 <ChevronDown size={14} /></summary>
+      <summary><Database size={14} /> {t.executedSqlSummary(result.queries.length)} <ChevronDown size={14} /></summary>
       {result.queries.map((sql, index) => <pre key={index}>{sql}</pre>)}
     </details>
   </div>;
 }
 
-function InlineQueryAnalysis({ results }: { results: QueryResult["results"] }) {
+function InlineQueryAnalysis({ locale = "ko", results }: { locale?: Locale; results: QueryResult["results"] }) {
+  const t = UI_TEXT[locale];
   const table = results.find((item) => item.columns.length > 0 && item.rows.length > 0);
   if (!table) return null;
 
@@ -3004,11 +3049,11 @@ function InlineQueryAnalysis({ results }: { results: QueryResult["results"] }) {
       return typeof value === "number" && Number.isFinite(value) ? [{ column, value }] : [];
     }).slice(0, 4);
     if (!metrics.length) return null;
-    return <section className="inline-analysis inline-metrics" role="group" aria-label="인라인 핵심 지표">
-      <InlineAnalysisTitle label="핵심 수치" />
+    return <section className="inline-analysis inline-metrics" role="group" aria-label={t.inlineKeyMetricsAria}>
+      <InlineAnalysisTitle label={t.inlineKeyMetricsTitle} />
       <div>{metrics.map((metric) => <article key={metric.column}>
         <small>{metric.column}</small>
-        <strong>{formatQueryNumber(metric.value)}</strong>
+        <strong>{formatQueryNumber(metric.value, locale)}</strong>
       </article>)}</div>
     </section>;
   }
@@ -3033,12 +3078,12 @@ function InlineQueryAnalysis({ results }: { results: QueryResult["results"] }) {
   const measure = table.columns[valueIndex];
 
   return <section className="inline-analysis inline-bars">
-    <InlineAnalysisTitle label={`${measure} 비교`} />
-    <div className="inline-bar-chart" role="img" aria-label={`${measure} 인라인 막대 차트`}>
+    <InlineAnalysisTitle label={`${measure}${t.inlineComparisonSuffix}`} />
+    <div className="inline-bar-chart" role="img" aria-label={t.inlineBarChartAria(measure)}>
       {bars.map((item) => <div className="inline-bar-row" key={`${item.label}-${item.value}`}>
         <span title={item.label}>{item.label}</span>
         <div><i style={{ width: `${Math.abs(item.value) / maximum * 100}%` }} /></div>
-        <strong>{formatQueryNumber(item.value)}</strong>
+        <strong>{formatQueryNumber(item.value, locale)}</strong>
       </div>)}
     </div>
   </section>;
@@ -3051,26 +3096,30 @@ function InlineAnalysisTitle({ label }: { label: string }) {
   </header>;
 }
 
-function formatQueryNumber(value: number) {
-  return value.toLocaleString("ko-KR", { maximumFractionDigits: 2 });
+function formatQueryNumber(value: number, locale: Locale = "ko") {
+  return formatLocaleNumber(value, locale);
 }
 
 function ComparisonMessage({
+  locale = "ko",
   result,
   materialSelected,
   onToggleMaterial,
   onOpenMap,
 }: {
+  locale?: Locale;
   result: ComparisonResult;
   materialSelected: boolean;
   onToggleMaterial: () => void;
   onOpenMap: (region: string, context?: string, grades?: string[]) => void;
 }) {
+  const t = UI_TEXT[locale];
+  const numLocale = locale === "en" ? "en-US" : "ko-KR";
   const maximum = Math.max(...result.summary.map((item) => item.high_risk_pct), 1);
   return <div className="comparison-message">
     <div className="comparison-head">
-      <div><span><GitCompareArrows size={18} /></span><div><small>DUCKDB · SAME METRIC</small><h3>지역 비교 분석</h3></div></div>
-      <b><ShieldCheck size={12} /> 검증된 비교</b>
+      <div><span><GitCompareArrows size={18} /></span><div><small>DUCKDB · SAME METRIC</small><h3>{t.comparisonTitle}</h3></div></div>
+      <b><ShieldCheck size={12} /> {t.comparisonVerified}</b>
     </div>
     <p className="comparison-answer">{displayRegionText(result.answer, result.regions)}</p>
     <div className="comparison-grid">{result.summary.map((item, index) => {
@@ -3078,34 +3127,38 @@ function ComparisonMessage({
       return <article className={index === 0 ? "primary" : ""} key={item.region}>
         <div className="comparison-region"><span>{String(index + 1).padStart(2, "0")}</span><strong>{displayRegionName(item.region)}</strong></div>
         <div className="comparison-metrics">
-          <div><small>격자 수</small><strong>{item.grid_count.toLocaleString()}</strong></div>
-          <div><small>평균 등급</small><strong>{item.avg_grade?.toFixed(2) ?? "—"}</strong></div>
-          <div className="risk"><small>4·5등급</small><strong>{item.high_risk_pct.toFixed(1)}%</strong><em>{item.high_risk_count.toLocaleString()}개</em></div>
+          <div><small>{t.comparisonGridCount}</small><strong>{item.grid_count.toLocaleString(numLocale)}</strong></div>
+          <div><small>{t.comparisonAvgGrade}</small><strong>{item.avg_grade?.toFixed(2) ?? "—"}</strong></div>
+          <div className="risk"><small>{t.comparisonHighRisk}</small><strong>{item.high_risk_pct.toFixed(1)}%</strong><em>{t.comparisonCountUnit(item.high_risk_count)}</em></div>
         </div>
         <div className="risk-compare-track"><i style={{ width: `${item.high_risk_pct / maximum * 100}%` }} /></div>
-        <div className="grade-composition" aria-label={`${displayRegionName(item.region)} 등급 분포`}>
+        <div className="grade-composition" aria-label={t.comparisonDistAria(displayRegionName(item.region))}>
           {distribution.map((grade) => <i
             key={grade.grade}
-            title={`${grade.grade}등급 ${grade.pct}%`}
+            title={locale === "en" ? `Grade ${grade.grade}: ${grade.pct}%` : `${grade.grade}등급 ${grade.pct}%`}
             style={{ width: `${grade.pct}%`, background: GRADE_COLORS[grade.grade] }}
           />)}
         </div>
         <button
           className="comparison-map"
-          aria-label={`지도에서 보기: ${displayRegionName(item.region)}`}
-          onClick={() => onOpenMap(item.region, `${displayRegionName(item.region)} 비교 결과`, ["4", "5"])}
-        ><MapPinned size={13} /> 지도에서 보기</button>
+          aria-label={t.comparisonMapAria(displayRegionName(item.region))}
+          onClick={() => onOpenMap(
+            item.region,
+            locale === "en" ? `${displayRegionName(item.region)} comparison` : `${displayRegionName(item.region)} 비교 결과`,
+            ["4", "5"],
+          )}
+        ><MapPinned size={13} /> {t.viewOnMap}</button>
       </article>;
     })}</div>
     <div className="comparison-footer">
       <button
         className={`material-toggle ${materialSelected ? "selected" : ""}`}
-        aria-label={materialSelected ? "보고서에서 제외" : "보고서에 추가"}
+        aria-label={materialSelected ? t.removeReportAria : t.addReportAria}
         onClick={onToggleMaterial}
       >{materialSelected ? <BookMarked size={14} /> : <BookmarkPlus size={14} />}
-        {materialSelected ? "보고서에 포함됨" : "보고서에 추가"}
+        {materialSelected ? t.comparisonIncluded : t.addToReport}
       </button>
-      <details className="comparison-sql"><summary><Database size={13} /> 비교 SQL {result.queries.length}개</summary>
+      <details className="comparison-sql"><summary><Database size={13} /> {t.comparisonSqlCount(result.queries.length)}</summary>
         {result.queries.map((sql, index) => <pre key={index}>{sql}</pre>)}
       </details>
     </div>
@@ -3113,6 +3166,8 @@ function ComparisonMessage({
 }
 
 function ReportMessage({
+  locale = "ko",
+  demoMode = false,
   job,
   preview,
   provenance,
@@ -3122,6 +3177,8 @@ function ReportMessage({
   onCancel,
   onRetry,
 }: {
+  locale?: Locale;
+  demoMode?: boolean;
   job: ReportJob;
   preview: string;
   provenance: ProvenanceEntry[];
@@ -3137,6 +3194,7 @@ function ReportMessage({
   onCancel: () => Promise<void>;
   onRetry: () => Promise<void>;
 }) {
+  const t = UI_TEXT[locale];
   const result = job.result || {};
   const figures = (result.figures || {}) as Record<string, string>;
   const completed = job.status === "completed";
@@ -3189,7 +3247,7 @@ function ReportMessage({
     try {
       await action();
     } catch (error) {
-      setJobActionError(error instanceof Error ? error.message : "보고서 작업 요청에 실패했습니다.");
+      setJobActionError(error instanceof Error ? error.message : (locale === "en" ? "Report job action failed." : "보고서 작업 요청에 실패했습니다."));
     } finally {
       setJobActionLoading(false);
     }
@@ -3203,7 +3261,7 @@ function ReportMessage({
       setDraft(source.markdown);
       setEditing(true);
     } catch (error) {
-      setEditError(error instanceof Error ? error.message : "편집 원문을 불러오지 못했습니다.");
+      setEditError(error instanceof Error ? error.message : (locale === "en" ? "Failed to load report markdown." : "편집 원문을 불러오지 못했습니다."));
     } finally {
       setEditLoading(false);
     }
@@ -3223,7 +3281,7 @@ function ReportMessage({
       await onSave(draft);
       setEditing(false);
     } catch (error) {
-      setEditError(error instanceof Error ? error.message : "보고서 저장에 실패했습니다.");
+      setEditError(error instanceof Error ? error.message : (locale === "en" ? "Failed to save report." : "보고서 저장에 실패했습니다."));
     } finally {
       setEditSaving(false);
     }
@@ -3244,14 +3302,14 @@ function ReportMessage({
 
   return <div className="report-message">
     <div className="report-intro">
-      <div><span className="report-icon"><FileText size={19} /></span><div><strong>{region ? displayRegionName(region) : "전국"} 연안재해 위험평가</strong><p>{completed ? "보고서 작성이 완료되었습니다." : failed ? "보고서 작업이 중단되었습니다." : cancelled ? "보고서 작업을 취소했습니다." : cancelling ? "안전하게 취소하는 중입니다." : "보고서 작업을 준비하고 있습니다."}</p></div></div>
+      <div><span className="report-icon"><FileText size={19} /></span><div><strong>{region ? displayRegionName(region) : t.allRegions}{t.reportTitleSuffix}</strong><p>{completed ? t.reportDescComplete : failed ? t.reportDescFailed : cancelled ? t.reportDescCancelled : cancelling ? t.reportDescCancelling : t.reportDescRunning}</p></div></div>
       <span className={`status-badge ${completed ? "complete" : failed ? "failed" : cancelled ? "cancelled" : "running"}`}>
         {completed ? <Check size={13} /> : failed || cancelled ? <X size={13} /> : <span className="status-spinner" />}
-        {completed ? "완료" : failed ? "실패" : cancelled ? "취소됨" : cancelling ? "취소 중" : "작성 중"}
+        {completed ? t.reportStatusComplete : failed ? t.reportStatusFailed : cancelled ? t.reportStatusCancelled : cancelling ? t.reportStatusCancelling : t.reportStatusRunning}
       </span>
     </div>
-    <div className="stage-track" role="list" aria-label="보고서 작업 단계">
-      {STAGES.map(([key, label], index) => {
+    <div className="stage-track" role="list" aria-label={t.reportStagesAria}>
+      {STAGES[locale].map(([key, label], index) => {
         const done = job.progress > index;
         const active = job.stage === key && job.status === "running";
         return <div
@@ -3265,35 +3323,35 @@ function ReportMessage({
         </div>;
       })}
     </div>
-    {result.analysis_trace && <div className="data-trace"><Database size={14} /> DuckDB 조회 <strong>{result.analysis_trace.query_count}회</strong><span />GPKG 공간 레이어 반영</div>}
-    {Object.keys(figures).length > 0 && <InlineFigures figures={figures} jobId={job.job_id} />}
+    {result.analysis_trace && <div className="data-trace"><Database size={14} /> {t.reportTraceDuckdb} <strong>{t.reportTraceCount(result.analysis_trace.query_count)}</strong><span />{t.reportTraceGpkg}</div>}
+    {Object.keys(figures).length > 0 && <InlineFigures locale={locale} figures={figures} jobId={job.job_id} />}
     {failed && <div className="message-error"><CircleAlert size={16} /> {job.errors.join(" · ")}</div>}
     {(canCancel || canRetry || jobActionError) && <div className="report-job-controls">
       {canCancel && <button
         type="button"
-        aria-label="보고서 작업 취소"
+        aria-label={t.reportCancelAria}
         disabled={jobActionLoading}
         onClick={() => void runJobAction(onCancel)}
-      ><X size={16} /> {jobActionLoading ? "취소 요청 중…" : "작업 취소"}</button>}
+      ><X size={16} /> {jobActionLoading ? t.reportCancelling : t.reportCancel}</button>}
       {canRetry && <button
         type="button"
         className="primary"
-        aria-label="보고서 작업 재시도"
+        aria-label={t.reportRetryAria}
         disabled={jobActionLoading}
         onClick={() => void runJobAction(onRetry)}
-      ><Sparkles size={16} /> {jobActionLoading ? "재시도 준비 중…" : "다시 실행"}</button>}
+      ><Sparkles size={16} /> {jobActionLoading ? t.reportRetrying : t.reportRetry}</button>}
       {jobActionError && <p><CircleAlert size={15} /> {jobActionError}</p>}
     </div>}
     {completed && <>
       <div className="report-actions">
-        <div><ShieldCheck size={15} /><span>최종 수치 검증</span><strong>{result.verify_trace?.result === "passed" ? "통과" : "폴백 적용"}</strong></div>
+        <div><ShieldCheck size={15} /><span>{t.reportVerifyLabel}</span><strong>{result.verify_trace?.result === "passed" ? t.reportVerifyPassed : t.reportVerifyFallback}</strong></div>
         {preview && <button
           type="button"
           className="report-edit-button"
-          aria-label="보고서 직접 편집"
+          aria-label={t.reportEditAria}
           disabled={editing || editLoading}
           onClick={beginEditing}
-        ><FilePenLine size={15} /> {editLoading ? "원문 불러오는 중…" : "직접 편집"}</button>}
+        ><FilePenLine size={15} /> {editLoading ? t.reportEditLoading : t.reportEdit}</button>}
         <a
           href={`/api/reports/${job.job_id}/download/md`}
           onClick={(event) => {
@@ -3301,7 +3359,7 @@ function ReportMessage({
             downloadInBrowser(`/api/reports/${job.job_id}/download/md`);
           }}
         ><ArrowDownToLine size={15} /> Markdown</a>
-        {result.report_hwpx_path && <a
+        {!demoMode && result.report_hwpx_path && <a
           href={`/api/reports/${job.job_id}/download/hwpx`}
           onClick={(event) => {
             event.preventDefault();
@@ -3309,43 +3367,43 @@ function ReportMessage({
           }}
         ><ArrowDownToLine size={15} /> HWPX</a>}
       </div>
-      <div className="revision-hint"><FilePenLine size={14} /><span><strong>두 가지 편집</strong> 위 버튼으로 직접 수정하거나, “정책 제언을 더 짧게”처럼 대화로 요청하세요.</span>{Number(result.revision_count || 0) > 0 && <b>v{Number(result.revision_count) + 1}</b>}</div>
+      <div className="revision-hint"><FilePenLine size={14} /><span><strong>{t.reportRevisionHintStrong}</strong> {t.reportRevisionHintCopy}</span>{Number(result.revision_count || 0) > 0 && <b>v{Number(result.revision_count) + 1}</b>}</div>
       {editError && !editing && <p className="report-editor-error standalone"><CircleAlert size={13} /> {editError}</p>}
       {editing && <section className="report-editor">
         <header>
-          <div><span><FilePenLine size={16} /></span><div><small>MARKDOWN WORKSPACE</small><strong>보고서 원고 직접 편집</strong></div></div>
-          <b>v{Number(result.revision_count || 0) + 2} 초안</b>
+          <div><span><FilePenLine size={16} /></span><div><small>MARKDOWN WORKSPACE</small><strong>{t.reportEditorTitle}</strong></div></div>
+          <b>{t.reportEditorDraft(Number(result.revision_count || 0) + 2)}</b>
         </header>
-        <div className="report-editor-note"><ShieldCheck size={13} /><span>새로 입력한 수치와 지역명은 저장 전에 원자료 근거와 자동 대조됩니다.</span></div>
-        <label className="sr-only" htmlFor={`report-editor-${job.job_id}`}>보고서 Markdown 편집</label>
+        <div className="report-editor-note"><ShieldCheck size={13} /><span>{t.reportEditorNote}</span></div>
+        <label className="sr-only" htmlFor={`report-editor-${job.job_id}`}>{t.reportEditorAria}</label>
         <textarea
           id={`report-editor-${job.job_id}`}
-          aria-label="보고서 Markdown 편집"
+          aria-label={t.reportEditorAria}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           spellCheck={false}
         />
         {editError && <p className="report-editor-error"><CircleAlert size={13} /> {editError}</p>}
         <footer>
-          <span>{draft.length.toLocaleString()}자 · 원본은 별도 보존</span>
+          <span>{t.reportEditorChars(draft.length)}</span>
           <div>
-            <button type="button" aria-label="직접 편집 취소" onClick={cancelEditing}>취소</button>
+            <button type="button" aria-label={t.reportEditorCancelAria} onClick={cancelEditing}>{t.reportEditorCancel}</button>
             <button
               type="button"
               className="primary"
-              aria-label="편집 내용 저장"
+              aria-label={t.reportEditorSaveAria}
               disabled={!draft.trim() || draft === preview || editSaving}
               onClick={saveEditing}
-            >{editSaving ? "검증·저장 중…" : "새 버전으로 저장"}</button>
+            >{editSaving ? t.reportEditorSaving : t.reportEditorSave}</button>
           </div>
         </footer>
       </section>}
       {preview && !editing && <details className="inline-report" open>
-        <summary>보고서 본문 미리보기 <ChevronDown size={15} /></summary>
+        <summary>{t.reportPreviewSummary} <ChevronDown size={15} /></summary>
         <div className="provenance-legend">
           <Link2 size={13} />
-          <span>밑줄 친 문장을 누르면 데이터 근거를 확인할 수 있습니다.</span>
-          <strong>{provenance.filter((entry) => entry.grounded).length}개 연결</strong>
+          <span>{t.provenanceLegend}</span>
+          <strong>{t.provenanceLinked(provenance.filter((entry) => entry.grounded).length)}</strong>
         </div>
         <div
           className={`evidence-layout ${selectedEvidence ? "with-panel" : ""}`}
@@ -3353,17 +3411,18 @@ function ReportMessage({
         >
           <div className="markdown-preview" ref={markdownPreview}><ReactMarkdown components={{
             p: ({ children }) => (
-              <EvidenceParagraph entries={provenance} onSelect={showEvidence}>
+              <EvidenceParagraph locale={locale} entries={provenance} onSelect={showEvidence}>
                 {children}
               </EvidenceParagraph>
             ),
             li: ({ children }) => (
-              <EvidenceParagraph as="li" entries={provenance} onSelect={showEvidence}>
+              <EvidenceParagraph locale={locale} as="li" entries={provenance} onSelect={showEvidence}>
                 {children}
               </EvidenceParagraph>
             ),
           }}>{preview}</ReactMarkdown></div>
           {selectedEvidence && <EvidencePanel
+            locale={locale}
             entry={selectedEvidence}
             loading={evidenceLoading}
             onClose={() => setSelectedEvidence(null)}
@@ -3373,7 +3432,7 @@ function ReportMessage({
         <div
           className="evidence-resizer"
           role="separator"
-          aria-label="문장 근거 높이 조절"
+          aria-label={t.evidenceResizeAria}
           aria-orientation="horizontal"
           aria-valuemin={EVIDENCE_MIN_HEIGHT}
           aria-valuemax={EVIDENCE_MAX_HEIGHT}
@@ -3395,16 +3454,19 @@ function ReportMessage({
 }
 
 function EvidenceParagraph({
+  locale = "ko",
   children,
   entries,
   onSelect,
   as = "p",
 }: {
+  locale?: Locale;
   children: ReactNode;
   entries: ProvenanceEntry[];
   onSelect: (entry: ProvenanceEntry) => void;
   as?: "p" | "li";
 }) {
+  const t = UI_TEXT[locale];
   const Tag = as;
   const plain = evidenceText(children);
 
@@ -3423,7 +3485,7 @@ function EvidenceParagraph({
         type="button"
         className={`evidence-sentence ${entry.grounded ? "grounded" : "general"}`}
         data-evidence-id={entry.id}
-        aria-label={`${entry.grounded ? "근거 보기" : "설명 보기"}: ${sentence}`}
+        aria-label={`${entry.grounded ? t.evidenceSeeAria : t.evidenceGeneralAria}: ${sentence}`}
         onClick={() => onSelect(entry)}
       >
         {sentence}
@@ -3447,11 +3509,13 @@ function normalizeEvidenceSentence(value: string) {
 }
 
 function EvidencePanel({
+  locale = "ko",
   entry,
   loading,
   onClose,
   onOpenMap,
 }: {
+  locale?: Locale;
   entry: ProvenanceEntry;
   loading: boolean;
   onClose: () => void;
@@ -3463,19 +3527,20 @@ function EvidencePanel({
     metricId?: string,
   ) => void;
 }) {
+  const t = UI_TEXT[locale];
   return <aside className="evidence-panel" aria-live="polite">
     <header>
-      <div><Link2 size={15} /><h3>문장 근거</h3></div>
-      <button type="button" aria-label="근거 패널 닫기" onClick={onClose}>닫기</button>
+      <div><Link2 size={15} /><h3>{t.evidencePanelTitle}</h3></div>
+      <button type="button" aria-label={t.evidenceCloseAria} onClick={onClose}>{t.evidenceClose}</button>
     </header>
     <p className="evidence-quote">{entry.sentence}</p>
     <span className={`evidence-status ${entry.grounded ? "grounded" : "general"}`}>
-      {entry.grounded ? <><ShieldCheck size={12} /> 데이터 근거 연결</> : "일반 서술"}
+      {entry.grounded ? <><ShieldCheck size={12} /> {t.evidenceConnected}</> : t.evidenceGeneral}
     </span>
     {entry.grounded && entry.map_context?.region && <button
       type="button"
       className="evidence-map-button"
-      aria-label="지도에서 보기"
+      aria-label={t.viewOnMap}
       onClick={() => onOpenMap(
         entry.map_context!.region,
         entry.sentence,
@@ -3483,25 +3548,25 @@ function EvidencePanel({
         entry.map_context!.adm_names,
         entry.map_context!.metric_id,
       )}
-    ><MapPinned size={13} /> 지도에서 보기</button>}
+    ><MapPinned size={13} /> {t.viewOnMap}</button>}
     {!entry.grounded && <p className="evidence-note">
-      정량값을 주장하지 않는 배경·방법 설명으로, 특정 통계나 SQL에 연결하지 않았습니다.
+      {t.evidenceGeneralNote}
     </p>}
     {entry.stats.length > 0 && <section>
-      <h4>일치한 통계값</h4>
+      <h4>{t.evidenceMatchedStats}</h4>
       {entry.stats.map((stat) => <div className="evidence-stat" key={stat.path}>
         <span>{stat.path}</span><strong>{String(stat.value)}</strong>
       </div>)}
     </section>}
     {entry.gpkg_fields.length > 0 && <section>
-      <h4>GPKG 원천 필드</h4>
+      <h4>{t.evidenceGpkgFields}</h4>
       <div className="field-chips">{entry.gpkg_fields.map((field) => <code key={field}>{field}</code>)}</div>
     </section>}
-    {loading && <div className="evidence-loading"><span className="status-spinner" /> 원본 행 조회 중</div>}
+    {loading && <div className="evidence-loading"><span className="status-spinner" /> {t.evidenceLoadingRows}</div>}
     {!loading && entry.queries.map((query, index) => <section className="evidence-query" key={`${query.sql}-${index}`}>
-      <h4><Code2 size={13} /> 실행 SQL</h4>
+      <h4><Code2 size={13} /> {t.evidenceExecutedSql}</h4>
       <pre>{query.sql}</pre>
-      {query.error && <p className="evidence-error">조회 실패: {query.error}</p>}
+      {query.error && <p className="evidence-error">{t.evidenceQueryError(query.error)}</p>}
       {query.columns && <div className="evidence-result"><table><thead><tr>
         {query.columns.map((column) => <th key={column}>{column}</th>)}
       </tr></thead><tbody>
@@ -3513,15 +3578,17 @@ function EvidencePanel({
   </aside>;
 }
 
-const FIGURE_LABELS: Record<string, string> = {
-  factor_lift: "요인별 고위험 격자 비교",
-  factor_grid_map: "평가항목별 격자 분포",
-  grade_dist: "위험등급 분포",
-  grade_stack: "요인별 등급 구성",
-  region_ranking: "지역별 고위험 비율",
-};
-
-function InlineFigures({ figures, jobId }: { figures: Record<string, string>; jobId: string }) {
+function InlineFigures({
+  locale = "ko",
+  figures,
+  jobId,
+}: {
+  locale?: Locale;
+  figures: Record<string, string>;
+  jobId: string;
+}) {
+  const t = UI_TEXT[locale];
+  const labels = FIGURE_LABELS[locale];
   const entries = Object.entries(figures);
   const riskMap = entries.find(([key]) => key === "risk_map");
   const charts = entries.filter(([key]) => key !== "risk_map");
@@ -3532,21 +3599,21 @@ function InlineFigures({ figures, jobId }: { figures: Record<string, string>; jo
   return <>
     <div className="inline-visuals">
       {riskMap && <figure className="spatial-figure">
-        <img src={assetUrl(riskMap[1])} alt="GPKG 기반 연안재해 위험지도" />
-        <figcaption><span><Layers3 size={14} /> GPKG SPATIAL LAYER</span><strong>연안재해 위험도 공간 분포</strong></figcaption>
+        <img src={assetUrl(riskMap[1])} alt={t.figureRiskAlt} />
+        <figcaption><span><Layers3 size={14} /> GPKG SPATIAL LAYER</span><strong>{t.figureRiskCaption}</strong></figcaption>
       </figure>}
       {charts.length > 0 && <div className="chart-strip">{charts.map(([key, path]) => {
-        const label = FIGURE_LABELS[key] || key.replaceAll("_", " ");
+        const label = labels[key] || key.replaceAll("_", " ");
         const url = assetUrl(path);
         return <figure key={key}>
           <button
             type="button"
             className="chart-preview"
-            aria-label={`${label} 크게 보기`}
+            aria-label={t.figureZoomAria(label)}
             onClick={() => setExpanded({ label, url })}
           >
-            <img src={url} alt={`${label} 미리보기`} />
-            <span className="chart-zoom-hint" aria-hidden="true"><Maximize2 size={14} /> 크게 보기</span>
+            <img src={url} alt={t.figurePreviewAlt(label)} />
+            <span className="chart-zoom-hint" aria-hidden="true"><Maximize2 size={14} /> {t.figureZoomHint}</span>
           </button>
           <figcaption>{label}</figcaption>
         </figure>;
@@ -3561,14 +3628,14 @@ function InlineFigures({ figures, jobId }: { figures: Record<string, string>; jo
       <section ref={dialogRef} className="figure-dialog" role="dialog" aria-modal="true" aria-label={expanded.label}>
         <header>
           <div><small>REPORT VISUAL</small><strong>{expanded.label}</strong></div>
-          <button type="button" autoFocus aria-label="확대 그래프 닫기" onClick={() => setExpanded(null)}>
-            닫기
+          <button type="button" autoFocus aria-label={t.figureCloseAria} onClick={() => setExpanded(null)}>
+            {t.closeNav}
           </button>
         </header>
         <div className="figure-dialog-canvas">
-          <img src={expanded.url} alt={`${expanded.label} 확대 이미지`} />
+          <img src={expanded.url} alt={t.figureZoomAlt(expanded.label)} />
         </div>
-        <footer><Maximize2 size={15} /> 그래프를 원본 비율로 확대해 표시합니다.</footer>
+        <footer><Maximize2 size={15} /> {t.figureZoomFooter}</footer>
       </section>
     </div>, document.body)}
   </>;

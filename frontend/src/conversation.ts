@@ -7,21 +7,75 @@ export type SpatialPromptOperation =
 
 const SPATIAL_METRIC_PATTERN = /(종합\s*위험|위해성|노출성|취약성|강풍|강우|해일|파랑|해수면\s*상승|고령인구|인구|건물|도로|농경지|시설재배|양식장|어항|항만|침수면적|지하|반지하|문화재|대피소|급경사지|침식지역)/g;
 
+const EN_SPATIAL_METRIC_PATTERN = /\b(?:overall\s*risk|hazard|exposure|sensitivity|reduction|strong\s*wind|heavy\s*rain(?:fall)?|storm\s*surge|wave\s*height|sea\s*level\s*rise|elderly\s*population|population|buildings?|roads?|farmland|greenhouse(?:\s*farming)?|aquaculture|fishing\s*ports?|harbors?|flood\s*zone(?:\s*area)?|underground|semi-basement|cultural\s*heritage|shelters?|steep\s*slopes?|coastal\s*erosion|erosion(?:\s*area)?|wind|rainfall|surge|wave)\b/gi;
+
 export function spatialOperationFromPrompt(prompt: string): SpatialPromptOperation | null {
-  const neighborhood = prompt.match(/([A-Za-z0-9_-]+)\s*격자.{0,20}?(?:주변\s*)?(?:(\d+(?:\.\d+)?)\s*(?:m|미터)(?:\s*이내)?|인접)/i);
-  if (neighborhood) {
+  const koNeighborhood = prompt.match(
+    /([A-Za-z0-9_-]+)\s*격자.{0,20}?(?:주변\s*)?(?:(\d+(?:\.\d+)?)\s*(?:m|미터)(?:\s*이내)?|인접)/i,
+  );
+  if (koNeighborhood) {
     return {
       kind: "neighborhood",
-      ftrId: neighborhood[1],
-      distanceM: /인접/.test(neighborhood[0]) ? 0 : Number(neighborhood[2]),
+      ftrId: koNeighborhood[1],
+      distanceM: /인접/.test(koNeighborhood[0]) ? 0 : Number(koNeighborhood[2]),
     };
   }
-  if (/(핫스팟|군집|격자.{0,10}(몰린|밀집))/.test(prompt)) return { kind: "hotspot" };
-  const metrics = prompt.match(SPATIAL_METRIC_PATTERN) || [];
-  if (metrics.length && /[1-5](?:\s*[·,~\-]\s*[1-5])?\s*등급/.test(prompt)
-    && /(격자|공간|지도|필터|찾아|표시|보여)/.test(prompt)) {
+
+  const enBufferBefore = prompt.match(
+    /(\d+(?:\.\d+)?)\s*(?:m|meters?)\s*(?:around|of|from|radius(?:\s+of)?)\s*(?:grid\s*(?:cell\s*)?)?([A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)/i,
+  );
+  if (enBufferBefore) {
+    return {
+      kind: "neighborhood",
+      ftrId: enBufferBefore[2],
+      distanceM: Number(enBufferBefore[1]),
+    };
+  }
+
+  const enBufferAfter = prompt.match(
+    /(?:grid\s*(?:cell\s*)?)?([A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)\s*(?:within|around|buffer)\s*(\d+(?:\.\d+)?)\s*(?:m|meters?)/i,
+  );
+  if (enBufferAfter) {
+    return {
+      kind: "neighborhood",
+      ftrId: enBufferAfter[1],
+      distanceM: Number(enBufferAfter[2]),
+    };
+  }
+
+  const enAdjacent = prompt.match(
+    /(?:adjacent(?:\s+to)?|neighbor(?:ing|s)?(?:\s+of)?)\s*(?:grid\s*(?:cell\s*)?)?([A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)|(?:grid\s*(?:cell\s*)?)?([A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)\s*(?:adjacent|neighbors)/i,
+  );
+  if (enAdjacent) {
+    return {
+      kind: "neighborhood",
+      ftrId: enAdjacent[1] || enAdjacent[2],
+      distanceM: 0,
+    };
+  }
+
+  if (/(핫스팟|군집|격자.{0,10}(몰린|밀집))|\b(?:hotspots?|clusters?)\b/i.test(prompt)) {
+    return { kind: "hotspot" };
+  }
+
+  const koMetrics = prompt.match(SPATIAL_METRIC_PATTERN) || [];
+  if (
+    koMetrics.length
+    && /[1-5](?:\s*[·,~\-]\s*[1-5])?\s*등급/.test(prompt)
+    && /(격자|공간|지도|필터|찾아|표시|보여)/.test(prompt)
+  ) {
     return { kind: "filter" };
   }
+
+  const enMetrics = prompt.match(EN_SPATIAL_METRIC_PATTERN) || [];
+  if (
+    enMetrics.length
+    && /(?:\bgrades?\s*[1-5](?:\s*(?:and|to|[,·~\-])\s*[1-5])*|\bhigh[- ]?risk\b)/i.test(prompt)
+    && /\b(?:show|find|filter|map|display|highlight|cells?|grid)\b/i.test(prompt)
+  ) {
+    return { kind: "filter" };
+  }
+
   return null;
 }
 
@@ -35,9 +89,17 @@ function sidoAlias(name: string) {
   return name.replace(/(특별자치도|특별자치시|광역시|특별시|도)$/, "");
 }
 
+function includesIgnoreCase(haystack: string, needle: string) {
+  return Boolean(needle) && haystack.toLowerCase().includes(needle.toLowerCase());
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function districtIsMentioned(prompt: string, name: string) {
   const alias = name.replace(/\([^)]*\)$/, "");
-  return prompt.includes(name) || prompt.includes(alias);
+  return includesIgnoreCase(prompt, name) || includesIgnoreCase(prompt, alias);
 }
 
 export function displayRegionName(value: string) {
@@ -60,7 +122,7 @@ export function resolveRegionFromPrompt(
   currentSido: string,
 ): ResolvedRegion | null {
   const mentionedSido = regions.find((item) => (
-    prompt.includes(item.name) || prompt.includes(sidoAlias(item.name))
+    includesIgnoreCase(prompt, item.name) || includesIgnoreCase(prompt, sidoAlias(item.name))
   ));
 
   if (mentionedSido) {
@@ -79,7 +141,7 @@ export function resolveRegionFromPrompt(
   ));
   if (!districtMatches.length) return null;
 
-  const match = districtMatches.find((item) => item.sido === currentSido)
+  const match = districtMatches.find((item) => item.sido.toLowerCase() === currentSido.toLowerCase())
     || (districtMatches.length === 1 ? districtMatches[0] : null);
   if (!match) return null;
   return { ...match, label: `${match.sido} ${match.district}` };
@@ -87,13 +149,18 @@ export function resolveRegionFromPrompt(
 
 export function resolveRegionsFromPrompt(prompt: string, regions: Region[]): ResolvedRegion[] {
   const mentionedProvinces = regions.filter((item) => (
-    prompt.includes(item.name) || prompt.includes(sidoAlias(item.name))
+    includesIgnoreCase(prompt, item.name) || includesIgnoreCase(prompt, sidoAlias(item.name))
   ));
   const provinceMatches = mentionedProvinces
     .filter((item) => {
       const alias = sidoAlias(item.name);
-      return [`${item.name} 전체`, `${alias} 전체`, `${alias}도 전체`]
-        .some((value) => prompt.includes(value));
+      const koWhole = [`${item.name} 전체`, `${alias} 전체`, `${alias}도 전체`]
+        .some((value) => includesIgnoreCase(prompt, value));
+      const enWhole = new RegExp(
+        `(?:all\\s+of|entire|whole)\\s+${escapeRegExp(item.name)}\\b`,
+        "i",
+      ).test(prompt);
+      return koWhole || enWhole;
     })
     .map((item) => ({ sido: item.name, district: "", label: item.name }));
   const districtScope = mentionedProvinces.length ? mentionedProvinces : regions;
@@ -111,7 +178,7 @@ export function resolveRegionsFromPrompt(prompt: string, regions: Region[]): Res
 }
 
 export function isExplicitReportCommand(prompt: string) {
-  return /^\/보고서\s*작성(?:\s|$)/.test(prompt.trim());
+  return /^\/(?:보고서\s*작성|report)(?:\s|$)/i.test(prompt.trim());
 }
 
 export function isReportRequest(prompt: string) {
@@ -120,21 +187,51 @@ export function isReportRequest(prompt: string) {
   if (/(보고서.{0,12}(작성|만들|생성).{0,4}(?:하지|지\s*말|지\s*않)|(작성|만들|생성).{0,4}(?:하지|지\s*말|지\s*않).{0,12}보고서)/.test(normalized)) {
     return false;
   }
-  return /(보고서.{0,12}(작성|만들|생성)|(작성|만들|생성).{0,12}보고서)/.test(normalized);
+  if (
+    /\b(?:don'?t|do\s+not|never|without|no|not)\b.{0,28}\b(?:create|generate|write|build|make|prepare|draft)\b.{0,48}\breport\b|\b(?:create|generate|write|build|make|prepare|draft)\b.{0,48}\breport\b.{0,16}\b(?:not|no)\b/i
+      .test(normalized)
+  ) {
+    return false;
+  }
+  if (/(보고서.{0,12}(작성|만들|생성)|(작성|만들|생성).{0,12}보고서)/.test(normalized)) {
+    return true;
+  }
+  return /\b(?:create|generate|write|build|make|prepare|draft)\b.{0,48}\breport\b|\breport\b.{0,24}\b(?:create|generate|write|build|make|prepare|draft)\b/i
+    .test(normalized);
 }
 
 export function isRegionSelectionRequest(prompt: string) {
-  return /((분석|보고서|대상)?\s*지역.{0,15}(변경|바꿔|설정|선택)|(변경|바꿔|설정|선택).{0,15}지역)/.test(prompt);
+  return /((분석|보고서|대상)?\s*지역.{0,15}(변경|바꿔|설정|선택)|(변경|바꿔|설정|선택).{0,15}지역)/.test(prompt)
+    || /\b(?:change|switch|set|select)\b.{0,24}\b(?:region|district|province|city|area)\b/i.test(prompt);
 }
 
 export function gradesFromPrompt(prompt: string, current: string[]) {
-  if (/(전체\s*등급|등급\s*전체|등급\s*필터\s*해제)/.test(prompt)) return [];
-  const gradeLists = [...prompt.matchAll(
+  if (
+    /(전체\s*등급|등급\s*전체|등급\s*필터\s*해제)/.test(prompt)
+    || /\b(?:all\s*grades?|clear\s*grade\s*filter|reset\s*grades?)\b/i.test(prompt)
+  ) {
+    return [];
+  }
+  const koGradeLists = [...prompt.matchAll(
     /((?:[1-5]\s*(?:[,，·/]|및|와|과)\s*)+[1-5])\s*등급/g,
   )].flatMap((match) => match[1].match(/[1-5]/g) || []);
+  const enGradeLists = [...prompt.matchAll(
+    /\bgrades?\s*((?:[1-5]\s*(?:[,·/&]|and|or|to|-)\s*)+[1-5])\b/gi,
+  )].flatMap((match) => match[1].match(/[1-5]/g) || []);
+  const gradeLists = [...koGradeLists, ...enGradeLists];
   if (gradeLists.length) return [...new Set(gradeLists)].sort();
-  if (/(고위험|4\s*[·~\-]?\s*5\s*등급)/.test(prompt)) return ["4", "5"];
-  const mentioned = [...prompt.matchAll(/([1-5])\s*등급/g)].map((match) => match[1]);
+
+  if (
+    /(고위험|4\s*[·~\-]?\s*5\s*등급)/.test(prompt)
+    || /\bhigh[- ]?risk\b/i.test(prompt)
+    || /\bgrades?\s*4(?:\s*(?:and|,|·|-)\s*5)\b/i.test(prompt)
+  ) {
+    return ["4", "5"];
+  }
+
+  const koMentioned = [...prompt.matchAll(/([1-5])\s*등급/g)].map((match) => match[1]);
+  const enMentioned = [...prompt.matchAll(/\bgrade\s*([1-5])\b/gi)].map((match) => match[1]);
+  const mentioned = [...koMentioned, ...enMentioned];
   return mentioned.length ? [...new Set(mentioned)].sort() : current;
 }
 
@@ -156,7 +253,8 @@ function revisionKey(value: string) {
 }
 
 export function isRevisionRequest(prompt: string) {
-  return /(수정|다시\s*작성|재작성|줄여|늘려|보완)/.test(prompt);
+  return /(수정|다시\s*작성|재작성|줄여|늘려|보완)/.test(prompt)
+    || /\b(?:revise|rewrite|edit|shorten|expand|update|improve)\b/i.test(prompt);
 }
 
 export function resolveRevisionSection(prompt: string, markdown: string) {

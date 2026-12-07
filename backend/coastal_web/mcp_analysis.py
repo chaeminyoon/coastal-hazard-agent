@@ -132,7 +132,11 @@ def _apply_chart_title(path: Path, title: str) -> Path:
     return path
 
 
-def _chart_image_title(chart: str | None, columns: list[str]) -> str:
+def _chart_image_title(chart: str | None, columns: list[str], locale: str = "ko") -> str:
+    if locale == "en":
+        if chart == "correlation_heatmap" and len(columns) == 2:
+            return f"Correlation: {columns[0]} vs. {columns[1]}"
+        return "Correlation Across Key Raw Indicators"
     if chart == "correlation_heatmap" and len(columns) == 2:
         return f"{columns[0]}과 {columns[1]}의 상관관계"
     return "주요 원자료 간 상관관계"
@@ -173,7 +177,9 @@ def _chart_analysis(
     chart: dict[str, Any],
     columns: list[str],
     rows: list[list[Any]],
+    locale: str = "ko",
 ) -> dict[str, Any]:
+    is_en = locale == "en"
     selected_columns = [
         column for column in chart.get("columns") or columns if column in columns
     ]
@@ -198,8 +204,14 @@ def _chart_analysis(
         if distinct:
             categories.append((column, len(distinct)))
 
-    evidence_rows: list[list[Any]] = [["분석 행 수", len(rows)]]
-    sentences = [f"실제 데이터 {_format_number(len(rows))}행 전체를 분석했다."]
+    evidence_rows: list[list[Any]] = [
+        ["Rows Analyzed" if is_en else "분석 행 수", len(rows)]
+    ]
+    sentences = [
+        f"Analyzed all {_format_number(len(rows))} rows of actual data."
+        if is_en
+        else f"실제 데이터 {_format_number(len(rows))}행 전체를 분석했다."
+    ]
     chart_type = chart.get("chart")
 
     def add_distribution(column: str, values: list[float], quartiles: bool = False):
@@ -207,6 +219,33 @@ def _chart_analysis(
         average = _number(sum(values) / len(values))
         median = _number(_quantile(values, 0.5))
         maximum = _number(max(values))
+        if is_en:
+            evidence_rows.extend([
+                [f"{column} Valid Rows", len(values)],
+                [f"{column} Min", minimum],
+                [f"{column} Mean", average],
+                [f"{column} Median", median],
+                [f"{column} Max", maximum],
+            ])
+            sentence = (
+                f"{column} ranges from {_format_number(minimum)} to "
+                f"{_format_number(maximum)} (mean {_format_number(average)}, "
+                f"median {_format_number(median)})."
+            )
+            if quartiles:
+                lower = _number(_quantile(values, 0.25))
+                upper = _number(_quantile(values, 0.75))
+                evidence_rows.extend([
+                    [f"{column} 25th Percentile", lower],
+                    [f"{column} 75th Percentile", upper],
+                ])
+                sentence += (
+                    f" The middle 50% falls between {_format_number(lower)} and "
+                    f"{_format_number(upper)}."
+                )
+            sentences.append(sentence)
+            return
+
         evidence_rows.extend([
             [f"{column} 유효 행 수", len(values)],
             [f"{column} 최솟값", minimum],
@@ -235,7 +274,7 @@ def _chart_analysis(
     if (
         chart_type == "stacked_bar"
         and len(selected_columns) >= 2
-        and "등급" in selected_columns[1]
+        and ("등급" in selected_columns[1] or "grade" in selected_columns[1].lower())
     ):
         region_column, grade_column = selected_columns[:2]
         region_index = columns.index(region_column)
@@ -259,16 +298,28 @@ def _chart_analysis(
         if shares:
             highest = max(shares, key=lambda item: item[1])
             lowest = min(shares, key=lambda item: item[1])
-            evidence_rows.append([f"{region_column} 범주 수", len(shares)])
-            evidence_rows.extend([
-                [f"{name} 4·5등급 비율(%)", _number(share)]
-                for name, share in sorted(shares, key=lambda item: item[1], reverse=True)
-            ])
-            sentences.append(
-                f"{region_column}별 {grade_column} 구성을 비교하면 {highest[0]}의 "
-                f"4·5등급 비율이 {_format_number(_number(highest[1]))}%로 가장 높고, "
-                f"{lowest[0]}이 {_format_number(_number(lowest[1]))}%로 가장 낮다."
-            )
+            if is_en:
+                evidence_rows.append([f"{region_column} Categories", len(shares)])
+                evidence_rows.extend([
+                    [f"{name} Grade 4–5 (%)", _number(share)]
+                    for name, share in sorted(shares, key=lambda item: item[1], reverse=True)
+                ])
+                sentences.append(
+                    f"Comparing {grade_column} across {region_column}, {highest[0]} has the "
+                    f"highest Grade 4–5 share at {_format_number(_number(highest[1]))}%, "
+                    f"while {lowest[0]} has the lowest at {_format_number(_number(lowest[1]))}%."
+                )
+            else:
+                evidence_rows.append([f"{region_column} 범주 수", len(shares)])
+                evidence_rows.extend([
+                    [f"{name} 4·5등급 비율(%)", _number(share)]
+                    for name, share in sorted(shares, key=lambda item: item[1], reverse=True)
+                ])
+                sentences.append(
+                    f"{region_column}별 {grade_column} 구성을 비교하면 {highest[0]}의 "
+                    f"4·5등급 비율이 {_format_number(_number(highest[1]))}%로 가장 높고, "
+                    f"{lowest[0]}이 {_format_number(_number(lowest[1]))}%로 가장 낮다."
+                )
     elif chart_type == "histogram" and numeric:
         add_distribution(*numeric[0], quartiles=True)
     elif chart_type in {"boxplot", "violin"} and numeric:
@@ -293,26 +344,46 @@ def _chart_analysis(
         if means:
             highest = max(means, key=lambda item: item[1])
             lowest = min(means, key=lambda item: item[1])
-            evidence_rows.extend([
-                [f"{category_column} 범주 수", len(means)],
-                [f"{value_column} 최고 범주", highest[0]],
-                [f"{value_column} 최고 평균", _number(highest[1])],
-                [f"{value_column} 최저 범주", lowest[0]],
-                [f"{value_column} 최저 평균", _number(lowest[1])],
-            ])
-            sentences.append(
-                f"{category_column}별 {value_column} 평균은 {highest[0]}에서 "
-                f"{_format_number(_number(highest[1]))}로 가장 높고, {lowest[0]}에서 "
-                f"{_format_number(_number(lowest[1]))}로 가장 낮다."
-            )
+            if is_en:
+                evidence_rows.extend([
+                    [f"{category_column} Categories", len(means)],
+                    [f"{value_column} Highest Category", highest[0]],
+                    [f"{value_column} Highest Mean", _number(highest[1])],
+                    [f"{value_column} Lowest Category", lowest[0]],
+                    [f"{value_column} Lowest Mean", _number(lowest[1])],
+                ])
+                sentences.append(
+                    f"Mean {value_column} by {category_column} is highest in {highest[0]} "
+                    f"({_format_number(_number(highest[1]))}) and lowest in {lowest[0]} "
+                    f"({_format_number(_number(lowest[1]))})."
+                )
+            else:
+                evidence_rows.extend([
+                    [f"{category_column} 범주 수", len(means)],
+                    [f"{value_column} 최고 범주", highest[0]],
+                    [f"{value_column} 최고 평균", _number(highest[1])],
+                    [f"{value_column} 최저 범주", lowest[0]],
+                    [f"{value_column} 최저 평균", _number(lowest[1])],
+                ])
+                sentences.append(
+                    f"{category_column}별 {value_column} 평균은 {highest[0]}에서 "
+                    f"{_format_number(_number(highest[1]))}로 가장 높고, {lowest[0]}에서 "
+                    f"{_format_number(_number(lowest[1]))}로 가장 낮다."
+                )
     else:
         for column, values in numeric[:4]:
             add_distribution(column, values, quartiles=chart_type == "small_multiples")
         for column, count in categories[:2]:
-            evidence_rows.append([f"{column} 범주 수", count])
-            sentences.append(
-                f"{column}{_topic_particle(column)} {_format_number(count)}개 범주로 구성된다."
-            )
+            if is_en:
+                evidence_rows.append([f"{column} Categories", count])
+                sentences.append(
+                    f"{column} consists of {_format_number(count)} categories."
+                )
+            else:
+                evidence_rows.append([f"{column} 범주 수", count])
+                sentences.append(
+                    f"{column}{_topic_particle(column)} {_format_number(count)}개 범주로 구성된다."
+                )
 
     if chart_type in {"correlation_heatmap", "scatter"}:
         strongest = None
@@ -343,25 +414,40 @@ def _chart_analysis(
         if strongest is not None:
             _, left_column, right_column, coefficient = strongest
             coefficient = _number(coefficient)
-            evidence_rows.append([
-                f"{left_column}–{right_column} 상관계수",
-                coefficient,
-            ])
-            direction = (
-                "양의" if coefficient > 0
-                else "음의" if coefficient < 0
-                else "뚜렷하지 않은"
-            )
-            sentences.append(
-                f"{left_column}과 {right_column}의 상관계수는 "
-                f"{_format_number(coefficient)}로 {direction} 관계가 나타났다."
-            )
+            if is_en:
+                evidence_rows.append([
+                    f"{left_column}–{right_column} Correlation",
+                    coefficient,
+                ])
+                direction = (
+                    "positive" if coefficient > 0
+                    else "negative" if coefficient < 0
+                    else "weak"
+                )
+                sentences.append(
+                    f"The correlation between {left_column} and {right_column} is "
+                    f"{_format_number(coefficient)}, indicating a {direction} relationship."
+                )
+            else:
+                evidence_rows.append([
+                    f"{left_column}–{right_column} 상관계수",
+                    coefficient,
+                ])
+                direction = (
+                    "양의" if coefficient > 0
+                    else "음의" if coefficient < 0
+                    else "뚜렷하지 않은"
+                )
+                sentences.append(
+                    f"{left_column}과 {right_column}의 상관계수는 "
+                    f"{_format_number(coefficient)}로 {direction} 관계가 나타났다."
+                )
 
     return {
         "analysis": " ".join(sentences),
         "grounded": True,
         "evidence": {
-            "columns": ["근거 항목", "값"],
+            "columns": ["Evidence Item", "Value"] if is_en else ["근거 항목", "값"],
             "rows": evidence_rows,
         },
     }
@@ -488,12 +574,14 @@ class McpAnalysisService:
         python_path: Path | str | None = None,
         output_root: Path | str | None = None,
         runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+        locale: str = "ko",
     ):
         web_root = Path(__file__).resolve().parents[2]
         self.python_path = Path(python_path or _default_python_path(web_root))
         self.bridge_path = Path(__file__).with_name("mcp_bridge.py")
         self.output_root = Path(output_root or web_root / "outputs" / "mcp").resolve()
         self.runner = runner
+        self.locale = locale
         self._runtime_ready: bool | None = None
         self._runtime_checked_at = 0.0
 
@@ -640,13 +728,24 @@ class McpAnalysisService:
             if chart.get("chart") == "correlation_heatmap":
                 _apply_chart_title(
                     output_path,
-                    _chart_image_title(chart.get("chart"), chart.get("columns") or []),
+                    _chart_image_title(
+                        chart.get("chart"),
+                        chart.get("columns") or [],
+                        locale=self.locale,
+                    ),
                 )
             chart["chart_url"] = (
                 f"/api/mcp/analyses/{analysis_id}/assets/{output_path.name}"
             )
             chart["asset_name"] = output_path.name
-            chart.update(_chart_analysis(chart, chart_columns, chart_rows))
+            chart.update(
+                _chart_analysis(
+                    chart,
+                    chart_columns,
+                    chart_rows,
+                    locale=self.locale,
+                )
+            )
             chart.pop("output_path", None)
             charts.append(chart)
 

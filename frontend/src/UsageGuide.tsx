@@ -1,7 +1,15 @@
+import type { Locale } from "./i18n";
+
 type GuideImage = {
   src: string;
   alt: string;
   caption: string;
+};
+
+type GuideWalkthrough = {
+  kicker: string;
+  title: string;
+  bullets: string[];
 };
 
 type GuideSection = {
@@ -14,6 +22,7 @@ type GuideSection = {
   examples: string[];
   note: string;
   images: GuideImage[];
+  walkthrough?: GuideWalkthrough;
 };
 
 const GUIDE_IMAGES = {
@@ -218,51 +227,302 @@ const SECTIONS: GuideSection[] = [
   },
 ];
 
-export default function UsageGuideContent({ onClose }: { onClose: () => void }) {
+const EN_SECTIONS: GuideSection[] = [
+  {
+    id: "guide-scope",
+    number: "01",
+    shortTitle: "Region & Scope",
+    title: "1. Set Region & Analysis Scope",
+    summary: "Pin the target region (All Regions, Region, or District) before running queries.",
+    instructions: [
+      "Choose a region in the top selector, then select a district on the right when narrowing to a local area.",
+      "Keep the district selector on All Districts for region-wide metrics, or select All Regions for cross-region comparisons.",
+      "Changing the header region automatically synchronizes the Spatial Studio map if it is open.",
+      "Click New Chat in the left sidebar to start an isolated session with a fresh analysis context.",
+    ],
+    examples: ["Switch region to Lighthouse District", "Compare Harbor District and all of Bayview"],
+    note: "Once selected in the header, the active region is applied automatically without repeating it in every prompt.",
+    images: [],
+    walkthrough: {
+      kicker: "WORKSPACE SCOPE",
+      title: "Header Region Picker + Active Context Memory",
+      bullets: [
+        "Region selector controls both DuckDB SQL scoping and GPKG Spatial Studio layers.",
+        "Analysis memory badges track active grade filters, comparison regions, and pinned report materials.",
+      ],
+    },
+  },
+  {
+    id: "guide-query",
+    number: "02",
+    shortTitle: "Data Queries",
+    title: "2. Natural Language Data Queries",
+    summary: "State the hazard metric, comparison baseline, and output detail in one clear question.",
+    instructions: [
+      "Include the target metric and grouping in your prompt, e.g. \"Show unassessed Sea Level Rise grid cells in Bayview Harbor District\".",
+      "Ask for raw values with physical units when inspecting underlying measurements instead of normalized grades.",
+      "Clarify denominators for ratios (e.g. neighborhood rate vs. share of district high-risk grids).",
+      "Follow-up questions inherit your active region, grade filter, and spatial selection context.",
+    ],
+    examples: [
+      "Show unassessed Sea Level Rise grid cells in Bayview Harbor District",
+      "Compare high-risk neighborhoods in Bayview Harbor District",
+    ],
+    note: "Specifying \"Overall Risk grades 4-5\" produces sharper SQL filters than generic phrases like \"risky areas\".",
+    images: [],
+    walkthrough: {
+      kicker: "DUCKDB STREAMING",
+      title: "Inline Metrics, Bar Charts & Raw Result Tables",
+      bullets: [
+        "Single-row results render as KPI metric tiles; multi-row rankings render as inline horizontal bar charts.",
+        "Every grounded answer displays a verification badge alongside the full raw table.",
+      ],
+    },
+  },
+  {
+    id: "guide-evidence",
+    number: "03",
+    shortTitle: "SQL & Verification",
+    title: "3. Inspect Executed SQL & Grounding",
+    summary: "Verify the query scope, raw rows, and executed SQL before citing any figure.",
+    instructions: [
+      "Confirm the \"Verified against live query results\" status badge at the top of the card.",
+      "Inspect Raw Query Results to verify counts, percentages, and missing/unassessed handling.",
+      "Expand Executed SQL to confirm the WHERE clause matches your intended region and grade filter.",
+      "Use Re-run to refresh, Copy to copy answer + SQL, or Add to Report to pin verified findings.",
+    ],
+    examples: ["Show the SQL and grid counts for unassessed Sea Level Rise cells"],
+    note: "Answers marked as requiring numerical verification cannot be added to the report basket.",
+    images: [],
+    walkthrough: {
+      kicker: "AUDITABILITY",
+      title: "Zero-Hallucination Grounding Contract",
+      bullets: [
+        "Every number in the narrative is checked against DuckDB query output.",
+        "Unverified cards remain inspectable in chat but are gated out of report generation.",
+      ],
+    },
+  },
+  {
+    id: "guide-spatial",
+    number: "04",
+    shortTitle: "Spatial Studio",
+    title: "4. Explore Grid Layers in Spatial Studio",
+    summary: "Link chat answers to live GPKG grid polygons to inspect spatial distribution and grades.",
+    instructions: [
+      "Click Spatial Studio in the header or View on Map on any spatial/comparison card, or run /spatial.",
+      "Switch Assessment Metric between Overall Risk, Hazard, Exposure, Sensitivity, Reduction, or individual factors.",
+      "Filter Grade 1–5 cells and toggle between Standard Map and Satellite imagery.",
+      "Drag the vertical pane divider or horizontal attribute table divider to resize your workspace.",
+    ],
+    examples: [
+      "Show grade 4-5 Strong Wind cells on map",
+      "filter Flood Zone Area grade 5",
+    ],
+    note: "Active region, metric, and grade filters synchronize across chat follow-ups and map exports.",
+    images: [],
+    walkthrough: {
+      kicker: "GPKG MAP STUDIO",
+      title: "Multi-Metric Choropleth + Attribute Table",
+      bullets: [
+        "Supports Standard Map and Satellite basemaps with adjustable layer opacity and PNG export.",
+        "Import custom GeoJSON or Shapefile overlays to annotate local landmarks.",
+      ],
+    },
+  },
+  {
+    id: "guide-selection",
+    number: "05",
+    shortTitle: "Grid & Spatial Ops",
+    title: "5. Cell Inspection, Custom Polygons & Spatial Ops",
+    summary: "Run adjacency, 500m buffer, hotspot clustering, and A/B polygon comparisons on live GPKG cells.",
+    instructions: [
+      "Click any grid cell on the map to inspect its grades and click Analyze Risk Drivers.",
+      "Run Adjacent Grids or Within 500m directly from the cell inspector or via chat prompts.",
+      "Use Draw Area (3+ vertices) or Box Select, then click Analyze Selection to compute overlap stats.",
+      "Keep operation results as temporary layers, send analyses to chat, or save reusable Scenarios.",
+    ],
+    examples: [
+      "Analyze 500m around DEMO-0001",
+      "Find high-risk hotspot clusters",
+    ],
+    note: "Selection IDs track geometry scope internally while DuckDB and GeoPandas compute stats over the exact intersected grid cells.",
+    images: [],
+    walkthrough: {
+      kicker: "SPATIAL OPERATIONS",
+      title: "Deterministic Filter, Buffer, Adjacency & Hotspots",
+      bullets: [
+        "Compare two drawn polygons side-by-side with Save as Area A and Compare A / B.",
+        "Pin custom selection maps and driver tables directly into your report basket.",
+      ],
+    },
+  },
+  {
+    id: "guide-mcp",
+    number: "06",
+    shortTitle: "MCP Charts",
+    title: "6. MCP Advanced Visualization",
+    summary: "Generate multi-candidate statistical charts or configure custom axes with physical units.",
+    instructions: [
+      "Click MCP Analytics below any query result table.",
+      "Compare recommended chart tabs such as Bar, Stacked Bar, Scatter, or Correlation Heatmap.",
+      "Open Custom Chart to pick chart type, X/Y axes, grouping, and aggregation, or toggle raw grid factors.",
+      "Inspect the Data-Grounded Insight summary before clicking Add Chart to Report.",
+    ],
+    examples: [
+      "Plot elderly population vs. overall risk grade as a scatter chart",
+      "Compare neighborhood grade composition using a stacked bar chart",
+    ],
+    note: "Physical units (m/s, mm/h, mm/yr, m², people) are automatically appended to chart axis labels.",
+    images: [],
+    walkthrough: {
+      kicker: "DATA-ANALYZE MCP",
+      title: "Automated & Custom Chart Builder",
+      bullets: [
+        "Download high-resolution PNG charts locally or embed them directly into generated reports.",
+        "Works on both query result tables and full DuckDB grid factor columns.",
+      ],
+    },
+  },
+  {
+    id: "guide-report",
+    number: "07",
+    shortTitle: "Report Composer",
+    title: "7. Collect Materials & Generate Reports",
+    summary: "Assemble verified queries, maps, and MCP charts into a 7-stage verified risk report.",
+    instructions: [
+      "Click Add to Report on verified query cards, spatial selections, map exports, or MCP charts.",
+      "Type /report in the composer to launch immediately, or ask in natural language to open the Report Composer dialog.",
+      "Reorder pinned materials (up to 10) and toggle LLM Narrative or Numerical Verification options.",
+      "Monitor the 7-stage pipeline (Data → Analyze → Visualize → Narrate → Verify → Compose → Convert) until completion.",
+    ],
+    examples: [
+      "/report",
+      "Generate a comprehensive coastal risk report for Bayview Harbor District",
+    ],
+    note: "Check that pinned materials belong to the target region before starting report generation.",
+    images: [],
+    walkthrough: {
+      kicker: "7-STAGE PIPELINE",
+      title: "Automated Charting, Narrative Synthesis & Numerical Judge",
+      bullets: [
+        "Every generated report includes spatial distribution maps, factor comparison figures, and full Markdown export.",
+        "Jobs can be cancelled mid-flight or retried if interrupted.",
+      ],
+    },
+  },
+  {
+    id: "guide-review",
+    number: "08",
+    shortTitle: "Review & History",
+    title: "8. Provenance, Direct Edit & Session History",
+    summary: "Inspect sentence-level SQL provenance, revise sections safely, and resume saved sessions.",
+    instructions: [
+      "Open Report Preview and click any underlined sentence to open the Sentence Provenance panel.",
+      "Review matched statistics, GPKG source fields, and executed SQL, or click View on Map to highlight referenced neighborhoods.",
+      "Click Direct Edit to modify Markdown directly (checked against source data before saving) or request revisions in chat.",
+      "Download Markdown or figure PNGs locally, and restore past sessions from Analysis History.",
+    ],
+    examples: [
+      "Shorten the Policy Recommendations section",
+      "Show the SQL scope behind this sentence",
+    ],
+    note: "Direct edits and chat revisions always create a new version while preserving the original report.",
+    images: [],
+    walkthrough: {
+      kicker: "PROVENANCE & VERSIONING",
+      title: "Sentence-Level Traceability + Revision History",
+      bullets: [
+        "Every quantitative claim links back to its exact DuckDB SQL query and GPKG fields.",
+        "Conversations, analysis contexts, and pinned materials auto-save to Analysis History.",
+      ],
+    },
+  },
+];
+
+export default function UsageGuideContent({
+  onClose,
+  locale = "ko",
+}: {
+  onClose: () => void;
+  locale?: Locale;
+}) {
+  const isEn = locale === "en";
+  const sections = isEn ? EN_SECTIONS : SECTIONS;
+
   return <>
     <header className="usage-guide-header">
       <div>
         <small>FIELD MANUAL</small>
-        <h2>질문에서 보고서까지, 8단계 실무 가이드</h2>
-        <p>현재 운영 화면을 기준으로 데이터 조회·공간분석·보고서 작성을 차례로 설명합니다.</p>
+        <h2>{isEn ? "From Question to Grounded Report: 8-Step User Guide" : "질문에서 보고서까지, 8단계 실무 가이드"}</h2>
+        <p>{isEn
+          ? "Step-by-step workflow for natural-language data queries, GPKG spatial analysis, and verified report generation."
+          : "현재 운영 화면을 기준으로 데이터 조회·공간분석·보고서 작성을 차례로 설명합니다."}</p>
       </div>
-      <button type="button" onClick={onClose}>닫기</button>
+      <button type="button" onClick={onClose}>{isEn ? "Close" : "닫기"}</button>
     </header>
     <div className="usage-guide-layout">
-      <nav className="usage-guide-nav" aria-label="사용 방법 목차">
-        <div><strong>업무 흐름</strong><span>8 STEPS</span></div>
-        {SECTIONS.map((section) => <a key={section.id} href={`#${section.id}`}>
+      <nav className="usage-guide-nav" aria-label={isEn ? "User Guide Contents" : "사용 방법 목차"}>
+        <div><strong>{isEn ? "Workflow" : "업무 흐름"}</strong><span>8 STEPS</span></div>
+        {sections.map((section) => <a key={section.id} href={`#${section.id}`}>
           <b>{section.number}</b><span>{section.shortTitle}</span>
         </a>)}
-        <aside><strong>핵심 원칙</strong><p>지역·지표·비교 기준을 먼저 정하고, 수치는 SQL과 문장 근거로 다시 확인합니다.</p></aside>
+        <aside>
+          <strong>{isEn ? "Core Principle" : "핵심 원칙"}</strong>
+          <p>{isEn
+            ? "Lock your region, metric, and baseline first, then verify every figure via executed SQL and sentence provenance."
+            : "지역·지표·비교 기준을 먼저 정하고, 수치는 SQL과 문장 근거로 다시 확인합니다."}</p>
+        </aside>
       </nav>
       <div className="usage-guide-content">
-        <section className="usage-guide-overview" aria-label="사용 전 확인사항">
-          <div><span>DUCKDB</span><strong>정형 수치 조회</strong><p>통계·원자료·등급 계산</p></div>
-          <div><span>GPKG</span><strong>공간 범위 확인</strong><p>격자·선택영역·중첩 분석</p></div>
-          <div><span>REPORT</span><strong>근거 연결 보고서</strong><p>검증·편집·HWPX 다운로드</p></div>
+        <section className="usage-guide-overview" aria-label={isEn ? "Platform Capabilities" : "사용 전 확인사항"}>
+          <div>
+            <span>DUCKDB</span>
+            <strong>{isEn ? "Structured Queries" : "정형 수치 조회"}</strong>
+            <p>{isEn ? "Metrics, raw values & grade counts" : "통계·원자료·등급 계산"}</p>
+          </div>
+          <div>
+            <span>GPKG</span>
+            <strong>{isEn ? "Spatial Context" : "공간 범위 확인"}</strong>
+            <p>{isEn ? "Grids, selections & spatial ops" : "격자·선택영역·중첩 분석"}</p>
+          </div>
+          <div>
+            <span>REPORT</span>
+            <strong>{isEn ? "Grounded Reports" : "근거 연결 보고서"}</strong>
+            <p>{isEn ? "Verification, editing & Markdown export" : "검증·편집·HWPX 다운로드"}</p>
+          </div>
         </section>
-        {SECTIONS.map((section) => <article className="usage-guide-section" id={section.id} key={section.id}>
+        {sections.map((section) => <article className="usage-guide-section" id={section.id} key={section.id}>
           <header><span>{section.number}</span><div><small>WORKFLOW</small><h3>{section.title}</h3><p>{section.summary}</p></div></header>
-          <div className={`usage-guide-media ${section.images.length > 1 ? "gallery" : ""}`}>
+          {section.images.length > 0 && <div className={`usage-guide-media ${section.images.length > 1 ? "gallery" : ""}`}>
             {section.images.map((asset) => <figure key={asset.src}>
               <img src={asset.src} alt={asset.alt} loading="lazy" />
               <figcaption>{asset.caption}</figcaption>
             </figure>)}
-          </div>
+          </div>}
+          {section.walkthrough && <div className="usage-guide-blueprint">
+            <small>{section.walkthrough.kicker}</small>
+            <strong>{section.walkthrough.title}</strong>
+            <ul>{section.walkthrough.bullets.map((item) => <li key={item}>{item}</li>)}</ul>
+          </div>}
           <div className="usage-guide-instructions">
-            <h4>실행 순서</h4>
+            <h4>{isEn ? "Steps" : "실행 순서"}</h4>
             <ol>{section.instructions.map((instruction) => <li key={instruction}>{instruction}</li>)}</ol>
           </div>
           <div className="usage-guide-examples">
-            <strong>질문 예시</strong>
+            <strong>{isEn ? "Example Prompts" : "질문 예시"}</strong>
             {section.examples.map((example) => <code key={example}>{example}</code>)}
           </div>
-          <aside><strong>확인할 점</strong><p>{section.note}</p></aside>
+          <aside><strong>{isEn ? "Key Note" : "확인할 점"}</strong><p>{section.note}</p></aside>
         </article>)}
         <footer className="usage-guide-finish">
           <span>READY</span>
-          <div><strong>지역을 선택한 뒤 첫 질문을 시작하세요.</strong><p>결과의 수치 근거를 확인하고 필요한 자료만 모아 <code>/보고서작성</code>으로 완성합니다.</p></div>
+          <div>
+            <strong>{isEn ? "Select a region and start your first query." : "지역을 선택한 뒤 첫 질문을 시작하세요."}</strong>
+            <p>{isEn
+              ? <>Verify the SQL evidence, pin key findings, and run <code>/report</code> to assemble a complete assessment.</>
+              : <>결과의 수치 근거를 확인하고 필요한 자료만 모아 <code>/보고서작성</code>으로 완성합니다.</>}</p>
+          </div>
         </footer>
       </div>
     </div>

@@ -302,7 +302,35 @@ def _mcp_chart_title(
     region: str | None,
     columns: list[str],
     chart_spec: McpChartSpec | None,
+    locale: str = "ko",
 ) -> str:
+    if locale == "en":
+        prefix = f"{region} · " if region else ""
+        chart = chart_spec.chart if chart_spec else None
+        x_column = chart_spec.x_column if chart_spec else None
+        y_column = chart_spec.y_column if chart_spec else None
+        if chart == "histogram" and x_column:
+            return f"{prefix}{x_column} Distribution"
+        if chart in {"bar", "line", "area", "scatter", "boxplot", "violin"}:
+            if x_column and y_column:
+                if chart == "scatter":
+                    return f"{prefix}{y_column} vs. {x_column}"
+                return f"{prefix}{y_column} by {x_column}"
+            if y_column:
+                return f"{prefix}{y_column} Distribution"
+        if chart == "stacked_bar" and x_column:
+            stack = chart_spec.stack_column or "Grade"
+            return f"{prefix}{stack} Composition by {x_column}"
+        if chart == "correlation_heatmap":
+            return f"{prefix}Correlation Across Raw Indicators"
+        if chart == "pivot_heatmap" and x_column:
+            return f"{prefix}Cross-Distribution by {x_column}"
+        subject = next(
+            (column for column in columns if column not in {"지역", "Region"}),
+            "Key Indicator",
+        )
+        return f"{prefix}{subject} Distribution"
+
     prefix = f"{region} " if region else ""
     chart = chart_spec.chart if chart_spec else None
     x_column = chart_spec.x_column if chart_spec else None
@@ -376,12 +404,18 @@ def create_app(
         from .config import Settings
 
         settings = Settings.from_env()
+    locale = getattr(settings, "locale", "ko")
+    is_en = locale == "en"
     database_engine = None
     database_url = getattr(settings, "database_url", None)
     if auth_service is None and database_url:
         session_secret = getattr(settings, "session_secret", None)
         if not session_secret:
-            raise RuntimeError("COASTAL_SESSION_SECRET 설정이 필요합니다.")
+            raise RuntimeError(
+                "COASTAL_SESSION_SECRET setting is required."
+                if is_en
+                else "COASTAL_SESSION_SECRET 설정이 필요합니다."
+            )
         from .auth import AuthService
         from .database import create_database_engine
 
@@ -389,17 +423,22 @@ def create_app(
         auth_service = AuthService(database_engine, secret_key=session_secret)
     queue_enabled = bool(database_engine and getattr(settings, "redis_url", None))
     if getattr(settings, "demo_mode", False) and (
-        query_service is None or report_manager is None or spatial_service is None
+        query_service is None
+        or report_manager is None
+        or spatial_service is None
+        or mcp_service is None
     ):
         from .demo_mode import build_demo_services
 
         demo_services = build_demo_services(
             settings.artifact_root,
             auto_start=not queue_enabled,
+            locale=locale,
         )
         query_service = query_service or demo_services["query_service"]
         report_manager = report_manager or demo_services["report_manager"]
         spatial_service = spatial_service or demo_services["spatial_service"]
+        mcp_service = mcp_service or demo_services["mcp_service"]
 
     if (
         query_service is None
@@ -413,20 +452,23 @@ def create_app(
         from .mcp_analysis import McpAnalysisService
         from .services import QueryService, ReportManager, SpatialService
 
-        query_service = query_service or QueryService()
+        query_service = query_service or QueryService(locale=locale)
         spatial_root = settings.artifact_root / "spatial_maps"
         report_manager = report_manager or ReportManager(
             output_root=settings.artifact_root / "jobs",
             spatial_export_root=spatial_root,
             mcp_output_root=settings.artifact_root / "mcp",
             auto_start=not queue_enabled,
+            locale=locale,
         )
         spatial_service = spatial_service or SpatialService(
             export_root=spatial_root,
             annotation_root=settings.artifact_root / "annotations",
+            locale=locale,
         )
         mcp_service = mcp_service or McpAnalysisService(
             output_root=settings.artifact_root / "mcp",
+            locale=locale,
         )
         history_service = history_service or (
             DatabaseHistoryService(database_engine)
@@ -447,7 +489,10 @@ def create_app(
             from .repositories import AuditLogRepository
 
             audit_repository = AuditLogRepository(audit_engine)
-    app = FastAPI(title="연안재해 위험평가 에이전트", version="0.1.0")
+    app = FastAPI(
+        title="Coastal Hazard Risk Assessment Agent" if is_en else "연안재해 위험평가 에이전트",
+        version="0.1.0",
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.allowed_origins),
@@ -498,14 +543,20 @@ def create_app(
             job_id,
             **history_options(request),
         ):
-            raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail="Job not found." if is_en else "작업을 찾을 수 없습니다.",
+            )
 
     def ensure_report_loaded(job_id: str, request: Request) -> None:
         if app.state.report_dispatcher is None:
             return
         saved = app.state.report_dispatcher.get(request.state.user["id"], job_id)
         if saved is None:
-            raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail="Job not found." if is_en else "작업을 찾을 수 없습니다.",
+            )
         app.state.report_manager.restore(
             saved,
             materials=app.state.report_dispatcher.materials(job_id),
@@ -746,10 +797,14 @@ def create_app(
         ready = all(checks.values())
         if not ready:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-        return {
+        payload: dict[str, Any] = {
             "status": "ok" if ready else "not_ready",
             "checks": checks,
         }
+        settings_locale = getattr(settings, "locale", None)
+        if settings_locale is not None:
+            payload["locale"] = settings_locale
+        return payload
 
     @app.get("/api/regions")
     def regions():
@@ -759,13 +814,13 @@ def create_app(
     def metrics_definitions():
         from .metric_catalog import metric_definitions
 
-        return metric_definitions()
+        return metric_definitions(locale=locale)
 
     @app.post("/api/metrics/resolve")
     def resolve_metric(request_body: MetricResolveRequest):
         from .metric_catalog import resolve_metric_question
 
-        return resolve_metric_question(request_body.question)
+        return resolve_metric_question(request_body.question, locale=locale)
 
     @app.get("/api/data-quality")
     def data_quality(region: str | None = Query(default=None, max_length=100)):
@@ -840,7 +895,11 @@ def create_app(
             yield json.dumps(
                 {
                     "type": "status",
-                    "message": "DuckDB에서 근거 데이터를 조회하고 있습니다.",
+                    "message": (
+                        "Querying DuckDB for grounded evidence."
+                        if is_en
+                        else "DuckDB에서 근거 데이터를 조회하고 있습니다."
+                    ),
                 },
                 ensure_ascii=False,
             ) + "\n"
@@ -859,7 +918,14 @@ def create_app(
                 ) + "\n"
             except Exception:
                 yield json.dumps(
-                    {"type": "error", "message": "질의 처리 중 내부 오류가 발생했습니다."},
+                    {
+                        "type": "error",
+                        "message": (
+                            "An internal error occurred while processing the query."
+                            if is_en
+                            else "질의 처리 중 내부 오류가 발생했습니다."
+                        ),
+                    },
                     ensure_ascii=False,
                 ) + "\n"
 
@@ -880,7 +946,11 @@ def create_app(
         result = app.state.query_service.compare(request.regions)
         app.state.history_service.record(
             kind="comparison",
-            title=f"{' · '.join(request.regions)} 지역 비교",
+            title=(
+                f"{' · '.join(request.regions)} Region comparison"
+                if is_en
+                else f"{' · '.join(request.regions)} 지역 비교"
+            ),
             region=request.regions[0],
             status="completed",
             summary=result.get("answer", ""),
@@ -925,7 +995,11 @@ def create_app(
                 )
                 selection_ftr_ids = spatial_result.get("selected_ftr_ids") or []
                 if not selection_ftr_ids:
-                    raise ValueError("선택 영역에 교차하는 격자가 없습니다.")
+                    raise ValueError(
+                        "No grid cells intersect the selected area."
+                        if is_en
+                        else "선택 영역에 교차하는 격자가 없습니다."
+                    )
             if request.region and (
                 request.chart_spec is None or request.use_grid_data
             ):
@@ -960,12 +1034,17 @@ def create_app(
                 else {}
             )
             title_region = (
-                f"{request.region} 선택 영역"
+                f"{request.region} {'Selected Area' if is_en else '선택 영역'}"
                 if selection_ftr_ids and request.region
                 else request.region
             )
             result = app.state.mcp_service.analyze(
-                _mcp_chart_title(title_region, analysis_columns, request.chart_spec),
+                _mcp_chart_title(
+                    title_region,
+                    analysis_columns,
+                    request.chart_spec,
+                    locale=locale,
+                ),
                 analysis_columns,
                 analysis_rows,
                 request.chart_spec.model_dump() if request.chart_spec else None,
@@ -1010,7 +1089,14 @@ def create_app(
         )
         path = app.state.mcp_service.asset(analysis_id, name, **owner_options)
         if path is None:
-            raise HTTPException(status_code=404, detail="MCP 분석 이미지를 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "MCP analysis image not found."
+                    if is_en
+                    else "MCP 분석 이미지를 찾을 수 없습니다."
+                ),
+            )
         return FileResponse(path)
 
     @app.get("/api/spatial/layer")
@@ -1168,7 +1254,14 @@ def create_app(
         options = history_options(request)
         scenario = app.state.history_service.get_scenario(scenario_id, **options)
         if scenario is None:
-            raise HTTPException(status_code=404, detail="공간분석 시나리오를 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "Spatial analysis scenario not found."
+                    if is_en
+                    else "공간분석 시나리오를 찾을 수 없습니다."
+                ),
+            )
         selection = SpatialSelectionRequest(
             region=scenario["region"],
             metric=scenario["metric"],
@@ -1185,7 +1278,14 @@ def create_app(
             scenario_id,
             **history_options(request),
         ):
-            raise HTTPException(status_code=404, detail="공간분석 시나리오를 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "Spatial analysis scenario not found."
+                    if is_en
+                    else "공간분석 시나리오를 찾을 수 없습니다."
+                ),
+            )
         return {"id": scenario_id, "deleted": True}
 
     @app.post("/api/spatial/annotations", status_code=status.HTTP_201_CREATED)
@@ -1201,7 +1301,11 @@ def create_app(
             if total_size > 50 * 1024 * 1024:
                 raise HTTPException(
                     status_code=413,
-                    detail="업로드 파일은 합계 50MB 이하여야 합니다.",
+                    detail=(
+                        "Total uploaded file size must be 50MB or less."
+                        if is_en
+                        else "업로드 파일은 합계 50MB 이하여야 합니다."
+                    ),
                 )
             payload.append((uploaded.filename or "", content))
         try:
@@ -1223,7 +1327,14 @@ def create_app(
         )
         path = app.state.spatial_service.export_asset(image_id, **owner_options)
         if path is None:
-            raise HTTPException(status_code=404, detail="공간분석 이미지를 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "Spatial export image not found."
+                    if is_en
+                    else "공간분석 이미지를 찾을 수 없습니다."
+                ),
+            )
         return FileResponse(path)
 
     @app.get("/api/spatial/exports/{image_id}/download")
@@ -1235,7 +1346,14 @@ def create_app(
         )
         path = app.state.spatial_service.export_asset(image_id, **owner_options)
         if path is None:
-            raise HTTPException(status_code=404, detail="공간분석 이미지를 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "Spatial export image not found."
+                    if is_en
+                    else "공간분석 이미지를 찾을 수 없습니다."
+                ),
+            )
         return FileResponse(path, filename=path.name)
 
     @app.post("/api/reports", status_code=status.HTTP_202_ACCEPTED)
@@ -1253,7 +1371,11 @@ def create_app(
         created = app.state.report_manager.create(request.model_dump(), **create_options)
         app.state.history_service.record(
             kind="report",
-            title=f"{request.region or '전국'} 보고서 작성",
+            title=(
+                f"{request.region or 'All Regions'} Report draft"
+                if is_en
+                else f"{request.region or '전국'} 보고서 작성"
+            ),
             region=request.region,
             status="running",
             job_id=created["job_id"],
@@ -1287,7 +1409,11 @@ def create_app(
             if queued is None:
                 raise HTTPException(
                     status_code=409,
-                    detail="완료된 보고서만 수정할 수 있습니다.",
+                    detail=(
+                        "Only completed reports can be revised."
+                        if is_en
+                        else "완료된 보고서만 수정할 수 있습니다."
+                    ),
                 )
             response.status_code = status.HTTP_202_ACCEPTED
             return queued
@@ -1304,7 +1430,11 @@ def create_app(
                 )
             app.state.history_service.record(
                 kind="report_edit",
-                title=f"{request.section} 대화 수정",
+                title=(
+                    f"{request.section} revision"
+                    if is_en
+                    else f"{request.section} 대화 수정"
+                ),
                 region=None,
                 status="completed",
                 summary=request.instruction,
@@ -1313,7 +1443,10 @@ def create_app(
             )
             return revision
         except KeyError:
-            raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail="Job not found." if is_en else "작업을 찾을 수 없습니다.",
+            )
         except RuntimeError as error:
             raise HTTPException(status_code=409, detail=str(error))
         except ValueError as error:
@@ -1337,7 +1470,11 @@ def create_app(
             if queued is None:
                 raise HTTPException(
                     status_code=409,
-                    detail="완료된 보고서만 직접 편집할 수 있습니다.",
+                    detail=(
+                        "Only completed reports can be edited directly."
+                        if is_en
+                        else "완료된 보고서만 직접 편집할 수 있습니다."
+                    ),
                 )
             response.status_code = status.HTTP_202_ACCEPTED
             return queued
@@ -1350,16 +1487,23 @@ def create_app(
                 )
             app.state.history_service.record(
                 kind="report_edit",
-                title="보고서 직접 편집",
+                title="Direct report edit" if is_en else "보고서 직접 편집",
                 region=None,
                 status="completed",
-                summary=f"v{revision['revision'] + 1} 저장",
+                summary=(
+                    f"Saved v{revision['revision'] + 1}"
+                    if is_en
+                    else f"v{revision['revision'] + 1} 저장"
+                ),
                 job_id=job_id,
                 **history_options(http_request),
             )
             return revision
         except KeyError:
-            raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail="Job not found." if is_en else "작업을 찾을 수 없습니다.",
+            )
         except RuntimeError as error:
             raise HTTPException(status_code=409, detail=str(error))
         except ValueError as error:
@@ -1371,7 +1515,14 @@ def create_app(
         ensure_report_loaded(job_id, request)
         path = app.state.report_manager.file(job_id, "md")
         if path is None:
-            raise HTTPException(status_code=404, detail="편집할 보고서가 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "No editable report found."
+                    if is_en
+                    else "편집할 보고서가 없습니다."
+                ),
+            )
         return {"markdown": path.read_text(encoding="utf-8")}
 
     @app.get("/api/reports/{job_id}/provenance")
@@ -1381,7 +1532,10 @@ def create_app(
         try:
             return app.state.report_manager.provenance(job_id)
         except KeyError:
-            raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail="Job not found." if is_en else "작업을 찾을 수 없습니다.",
+            )
         except RuntimeError as error:
             raise HTTPException(status_code=409, detail=str(error))
 
@@ -1396,7 +1550,14 @@ def create_app(
         try:
             return app.state.report_manager.provenance(job_id, evidence_id)
         except KeyError:
-            raise HTTPException(status_code=404, detail="문장 근거를 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "Evidence entry not found."
+                    if is_en
+                    else "문장 근거를 찾을 수 없습니다."
+                ),
+            )
         except RuntimeError as error:
             raise HTTPException(status_code=409, detail=str(error))
 
@@ -1406,13 +1567,22 @@ def create_app(
         if app.state.report_dispatcher is not None:
             job = app.state.report_dispatcher.get(request.state.user["id"], job_id)
             if job is None:
-                raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+                raise HTTPException(
+                    status_code=404,
+                    detail="Job not found." if is_en else "작업을 찾을 수 없습니다.",
+                )
             return job
         job = app.state.report_manager.get(job_id)
         if job is None:
-            raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail="Job not found." if is_en else "작업을 찾을 수 없습니다.",
+            )
         if job["status"] in {"completed", "failed"}:
-            summary = "보고서 작성 완료" if job["status"] == "completed" else "보고서 작성 실패"
+            if is_en:
+                summary = "Report completed" if job["status"] == "completed" else "Report failed"
+            else:
+                summary = "보고서 작성 완료" if job["status"] == "completed" else "보고서 작성 실패"
             app.state.history_service.update_report(
                 job_id,
                 job["status"],
@@ -1462,7 +1632,14 @@ def create_app(
             **history_options(request),
         )
         if saved is None:
-            raise HTTPException(status_code=404, detail="대화 세션을 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "Conversation session not found."
+                    if is_en
+                    else "대화 세션을 찾을 수 없습니다."
+                ),
+            )
         return saved
 
     @app.put("/api/conversations/{conversation_id}")
@@ -1490,7 +1667,14 @@ def create_app(
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error))
         if not deleted:
-            raise HTTPException(status_code=404, detail="대화 세션을 찾을 수 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "Conversation session not found."
+                    if is_en
+                    else "대화 세션을 찾을 수 없습니다."
+                ),
+            )
         return {"id": conversation_id, "deleted": True}
 
     @app.get("/api/reports/{job_id}/events")
@@ -1553,7 +1737,10 @@ def create_app(
         ensure_report_loaded(job_id, request)
         path = app.state.report_manager.file(job_id, "md")
         if path is None:
-            raise HTTPException(status_code=404, detail="미리보기 파일이 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail="Preview file not found." if is_en else "미리보기 파일이 없습니다.",
+            )
         markdown = path.read_text(encoding="utf-8")
         return {"markdown": _preview_markdown(markdown, job_id)}
 
@@ -1567,7 +1754,10 @@ def create_app(
         ensure_report_loaded(job_id, request)
         path = app.state.report_manager.file(job_id, kind)
         if path is None:
-            raise HTTPException(status_code=404, detail="보고서 파일이 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail="Report file not found." if is_en else "보고서 파일이 없습니다.",
+            )
         return FileResponse(path, filename=path.name)
 
     @app.get("/api/reports/{job_id}/assets/{name}")
@@ -1576,7 +1766,10 @@ def create_app(
         ensure_report_loaded(job_id, request)
         path = app.state.report_manager.asset(job_id, name)
         if path is None:
-            raise HTTPException(status_code=404, detail="이미지 파일이 없습니다.")
+            raise HTTPException(
+                status_code=404,
+                detail="Image file not found." if is_en else "이미지 파일이 없습니다.",
+            )
         return FileResponse(path)
 
     frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"

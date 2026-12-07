@@ -3421,3 +3421,106 @@ body h2 {
   opacity: .55;
   cursor: not-allowed;
 }
+
+.app-boot-shell {
+  min-height: 100vh;
+  background: var(--bg, #f7fafd);
+}
+
+/* Ensure 1280x800 welcome + demo banner and Direct Edit actions clear the fixed bottom composer dock */
+.chat-scroll {
+  padding-bottom: 300px;
+}
+
+.welcome {
+  min-height: 0;
+  padding: 20px 0 18px;
+}
+
+.welcome-hero {
+  margin-top: 22px;
+}
+
+.starter-grid {
+  margin-top: 26px;
+}
+
+.report-editor {
+  margin-bottom: 28px;
+  scroll-margin-bottom: 260px;
+}
+
+.report-editor textarea {
+  min-height: clamp(260px, 40vh, 520px);
+}
+
+.report-editor > footer {
+  scroll-margin-bottom: 260px;
+}
+
+@media (max-height: 860px) {
+  .chat-scroll {
+    padding-top: 18px;
+    padding-bottom: 310px;
+  }
+
+  .demo-banner {
+    margin-bottom: 8px;
+    padding: 8px 12px;
+    gap: 5px;
+  }
+
+  .welcome {
+    padding: 10px 0 12px;
+  }
+
+  .welcome-hero {
+    margin-top: 14px;
+  }
+
+  .welcome h2 {
+    margin: 8px 0;
+  }
+
+  .starter-grid {
+    margin-top: 18px;
+  }
+
+  .starter-grid button {
+    min-height: 92px;
+    padding: 13px 14px;
+  }
+}
+
+.usage-guide-blueprint {
+  margin: 14px 0 16px;
+  padding: 16px 18px;
+  background: linear-gradient(135deg, #f3f8fe 0%, #ffffff 100%);
+  border: 1px solid #cfe0f1;
+  border-radius: 12px;
+}
+
+.usage-guide-blueprint small {
+  display: block;
+  color: #1769e0;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  letter-spacing: .12em;
+}
+
+.usage-guide-blueprint strong {
+  display: block;
+  margin-top: 4px;
+  color: #12365d;
+  font-weight: 700 !important;
+}
+
+.usage-guide-blueprint ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: #466380;
+}
+
+.usage-guide-blueprint li + li {
+  margin-top: 4px;
+}

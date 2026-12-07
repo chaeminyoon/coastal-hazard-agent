@@ -45,27 +45,26 @@ import {
   SpatialSelectionComparison,
 } from "./api";
 import { downloadInBrowser } from "./download";
+import { type Locale, PROPERTY_LABELS, UI_TEXT } from "./i18n";
 import { GRADE_COLORS } from "./theme";
 
-const PROPERTY_LABELS: Record<string, string> = {
-  FTR_IDN: "격자 ID",
-  SD_NM: "시·도",
-  SGG_NM: "시·군·구",
-  ADM_NM: "읍·면·동",
-  "위해성지수_등급": "위해성",
-  "노출성지수_등급": "노출성",
-  "취약성지수(가중)_등급": "취약성",
-  "취약성지수(저감)_등급": "저감능력",
-  "위험성지수_등급": "종합 위험",
-};
-
-const DEFAULT_METRIC: SpatialGradeMetric = {
-  id: "overall",
-  label: "종합 위험",
-  group: "종합",
-  grade_column: "위험성지수_등급",
-  grade_counts: {},
-};
+function defaultMetric(locale: Locale): SpatialGradeMetric {
+  return locale === "en"
+    ? {
+      id: "overall",
+      label: "Overall Risk",
+      group: "Overall",
+      grade_column: "risk_index_grade",
+      grade_counts: {},
+    }
+    : {
+      id: "overall",
+      label: "종합 위험",
+      group: "종합",
+      grade_column: "위험성지수_등급",
+      grade_counts: {},
+    };
+}
 
 const ATTRIBUTE_TABLE_MIN_HEIGHT = 100;
 
@@ -123,22 +122,25 @@ export function OperationResultCard({
   reportSelected,
   onKeep,
   onToggleReport,
+  locale = "ko",
 }: {
   operation: SpatialOperationResult;
   saved: boolean;
   reportSelected: boolean;
   onKeep: () => void;
   onToggleReport: () => void;
+  locale?: Locale;
 }) {
+  const t = UI_TEXT[locale];
   const [open, setOpen] = useState(true);
   if (!open) return null;
   return <div className="operation-result-card" role="status">
     <div>
-      <span>{operation.operation === "query_scope" ? "SQL 조회 범위" : "공간 연산 결과"}</span>
+      <span>{operation.operation === "query_scope" ? t.spatialOpCardScope : t.spatialOpCardResult}</span>
       <button
         type="button"
         className="operation-result-dismiss"
-        aria-label="조회 결과 팝업 닫기"
+        aria-label={locale === "en" ? "Close operation result" : "조회 결과 팝업 닫기"}
         onClick={() => setOpen(false)}
       ><X size={14} /></button>
     </div>
@@ -146,17 +148,21 @@ export function OperationResultCard({
     <p>{operation.summary}</p>
     <div>
       <button disabled={saved} onClick={onKeep}>
-        <BookmarkPlus size={12} /> {saved ? "임시 레이어 보관됨" : "임시 레이어 보관"}
+        <BookmarkPlus size={12} /> {saved ? t.spatialOpCardKept : t.spatialOpCardKeep}
       </button>
       <button className={reportSelected ? "selected" : ""} onClick={onToggleReport}>
-        <BookMarked size={12} /> {reportSelected ? "보고서에 담김" : "보고서에 추가"}
+        <BookMarked size={12} /> {reportSelected ? t.addedToReport : t.addToReport}
       </button>
     </div>
   </div>;
 }
 
-export function buildSelectionGeometry(points: SelectionPoint[]): GeoJSONPolygon {
-  if (points.length < 3) throw new Error("영역을 만들려면 지도에 점을 3개 이상 지정해 주세요.");
+export function buildSelectionGeometry(points: SelectionPoint[], locale: Locale = "ko"): GeoJSONPolygon {
+  if (points.length < 3) {
+    throw new Error(locale === "en"
+      ? "Please place at least 3 vertices on the map to define an area."
+      : "영역을 만들려면 지도에 점을 3개 이상 지정해 주세요.");
+  }
   const coordinates = points.map(([lat, lng]) => [lng, lat]);
   return { type: "Polygon", coordinates: [[...coordinates, coordinates[0]]] };
 }
@@ -209,6 +215,8 @@ type Props = {
   focusNames: string[];
   focusMetric: string;
   reportMaterialIds: string[];
+  locale?: Locale;
+  demoMode?: boolean;
   onClose: () => void;
   onAsk: (question: string) => void;
   onShareSelection: (analysis: SpatialSelectionAnalysis) => void;
@@ -229,6 +237,8 @@ function SpatialStudio({
   focusNames,
   focusMetric,
   reportMaterialIds,
+  locale = "ko",
+  demoMode = false,
   onClose,
   onAsk,
   onShareSelection,
@@ -241,6 +251,9 @@ function SpatialStudio({
   onSpatialOperation,
   onRegionChange,
 }: Props) {
+  const t = UI_TEXT[locale];
+  const numLocale = locale === "en" ? "en-US" : "ko-KR";
+  const fallbackMetric = useMemo(() => defaultMetric(locale), [locale]);
   const [layer, setLayer] = useState<SpatialLayer | null>(null);
   const [collection, setCollection] = useState<SpatialFeatureCollection | null>(null);
   const [grades, setGrades] = useState<string[]>(focusGrades);
@@ -326,8 +339,8 @@ function SpatialStudio({
     if (!region) return;
     api.spatialLayer(region)
       .then(setLayer)
-      .catch((reason) => setError(reason instanceof Error ? reason.message : "레이어 정보를 조회하지 못했습니다."));
-  }, [region]);
+      .catch((reason) => setError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to load layer metadata." : "레이어 정보를 조회하지 못했습니다.")));
+  }, [region, locale]);
 
   useEffect(() => {
     if (!region) return;
@@ -341,7 +354,7 @@ function SpatialStudio({
         if (active) setCollection(result);
       })
       .catch((reason) => {
-        if (active) setError(reason instanceof Error ? reason.message : "공간자료 조회에 실패했습니다.");
+        if (active) setError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to load spatial features." : "공간자료 조회에 실패했습니다."));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -349,19 +362,19 @@ function SpatialStudio({
     return () => {
       active = false;
     };
-  }, [region, grades, focusNames, metricId]);
+  }, [region, grades, focusNames, metricId, locale]);
 
   const features = collection?.features || [];
-  const metric = layer?.metrics?.find((item) => item.id === metricId) || DEFAULT_METRIC;
+  const metric = layer?.metrics?.find((item) => item.id === metricId) || fallbackMetric;
   const metricGroups = useMemo(() => {
     const groups = new Map<string, SpatialGradeMetric[]>();
-    (layer?.metrics || [DEFAULT_METRIC]).forEach((item) => {
+    (layer?.metrics || [fallbackMetric]).forEach((item) => {
       const items = groups.get(item.group) || [];
       items.push(item);
       groups.set(item.group, items);
     });
     return [...groups.entries()];
-  }, [layer]);
+  }, [layer, fallbackMetric]);
   const selectedId = String(selected?.FTR_IDN || "");
   const mapKey = `${region}-${metricId}-${grades.join("-")}-${focusNames.join("-")}-${opacity}-${selectedId}`;
   const rows = features.slice(0, 80);
@@ -396,7 +409,7 @@ function SpatialStudio({
     setSelectionLoading(true);
     setSelectionError("");
     try {
-      const area = geometry || buildSelectionGeometry(selectionPoints);
+      const area = geometry || buildSelectionGeometry(selectionPoints, locale);
       const result = await api.spatialSelection({ region, metric: metricId, grades, geometry: area });
       setSelection(result);
       setSelectionMcpError("");
@@ -405,7 +418,7 @@ function SpatialStudio({
       setSelectionPoints(selectionPositions(result.geometry));
       setDrawing(false);
     } catch (reason) {
-      setSelectionError(reason instanceof Error ? reason.message : "선택 영역 분석에 실패했습니다.");
+      setSelectionError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to analyze selection." : "선택 영역 분석에 실패했습니다."));
     } finally {
       setSelectionLoading(false);
     }
@@ -417,13 +430,18 @@ function SpatialStudio({
     setSelectionMcpError("");
     try {
       const analysis = await api.mcpAnalyze({
-        question: `${region} 선택 영역 격자 시각화`,
+        question: locale === "en" ? `${region} selected area grid visualization` : `${region} 선택 영역 격자 시각화`,
         region,
-        columns: ["항목", "값"],
-        rows: [
-          ["교차 격자", selection.stats.selected_count],
-          ["4·5등급 격자", selection.stats.high_risk_count],
-        ],
+        columns: locale === "en" ? ["Metric", "Value"] : ["항목", "값"],
+        rows: locale === "en"
+          ? [
+            ["Selected Grids", selection.stats.selected_count],
+            ["Grade 4-5 Grids", selection.stats.high_risk_count],
+          ]
+          : [
+            ["교차 격자", selection.stats.selected_count],
+            ["4·5등급 격자", selection.stats.high_risk_count],
+          ],
         selection: {
           id: selection.selection_id,
           metric: selection.metric.id,
@@ -433,7 +451,7 @@ function SpatialStudio({
       });
       onShareSelection({ ...selection, mcp: analysis });
     } catch (reason) {
-      setSelectionMcpError(reason instanceof Error ? reason.message : "MCP 시각화에 실패했습니다.");
+      setSelectionMcpError(reason instanceof Error ? reason.message : (locale === "en" ? "MCP visualization failed." : "MCP 시각화에 실패했습니다."));
     } finally {
       setSelectionMcpLoading(false);
     }
@@ -447,7 +465,7 @@ function SpatialStudio({
     setSelectionPoints(points);
     setSelection(null);
     setSelectionError("");
-    void analyzeArea(buildSelectionGeometry(points));
+    void analyzeArea(buildSelectionGeometry(points, locale));
   };
 
   const saveComparisonBase = () => {
@@ -473,7 +491,7 @@ function SpatialStudio({
       });
       setSelectionComparison(compared);
     } catch (reason) {
-      setSelectionError(reason instanceof Error ? reason.message : "A/B 영역 비교에 실패했습니다.");
+      setSelectionError(reason instanceof Error ? reason.message : (locale === "en" ? "A/B area comparison failed." : "A/B 영역 비교에 실패했습니다."));
     } finally {
       setSelectionLoading(false);
     }
@@ -485,17 +503,17 @@ function SpatialStudio({
     setSelectionError("");
     try {
       const saved = await api.saveSpatialScenario({
-        name: scenarioName.trim() || `${displayRegionName(region)} 사용자 영역`,
+        name: scenarioName.trim() || (locale === "en" ? `${displayRegionName(region)} Custom Area` : `${displayRegionName(region)} 사용자 영역`),
         region,
         metric: metricId,
         grades,
-        geometry: buildSelectionGeometry(selectionPoints),
+        geometry: buildSelectionGeometry(selectionPoints, locale),
       });
       setScenarios((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
       setScenarioName("");
       setScenariosOpen(true);
     } catch (reason) {
-      setSelectionError(reason instanceof Error ? reason.message : "분석 시나리오를 저장하지 못했습니다.");
+      setSelectionError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to save scenario." : "분석 시나리오를 저장하지 못했습니다."));
     } finally {
       setScenarioLoading(false);
     }
@@ -516,7 +534,7 @@ function SpatialStudio({
         ? { ...item, latest_result: result, last_run_at: new Date().toISOString() }
         : item));
     } catch (reason) {
-      setSelectionError(reason instanceof Error ? reason.message : "분석 시나리오를 재실행하지 못했습니다.");
+      setSelectionError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to run scenario." : "분석 시나리오를 재실행하지 못했습니다."));
     } finally {
       setScenarioLoading(false);
     }
@@ -529,7 +547,7 @@ function SpatialStudio({
       await api.deleteSpatialScenario(scenarioId);
       setScenarios((current) => current.filter((item) => item.id !== scenarioId));
     } catch (reason) {
-      setSelectionError(reason instanceof Error ? reason.message : "분석 시나리오를 삭제하지 못했습니다.");
+      setSelectionError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to delete scenario." : "분석 시나리오를 삭제하지 못했습니다."));
     } finally {
       setScenarioLoading(false);
     }
@@ -568,7 +586,7 @@ function SpatialStudio({
       setSelection(enriched);
       onShareSelection(enriched);
     } catch (reason) {
-      setExportError(reason instanceof Error ? reason.message : "선택 격자 분석 지도를 만들지 못했습니다.");
+      setExportError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to export selection map." : "선택 격자 분석 지도를 만들지 못했습니다."));
       onShareSelection(selection);
     } finally {
       setSharingSelection(false);
@@ -590,7 +608,7 @@ function SpatialStudio({
       setSelection(enriched);
       onAddReportMaterial({ source_id: selectionMaterialId, ...enriched.report_material });
     } catch (reason) {
-      setExportError(reason instanceof Error ? reason.message : "선택 격자 보고서 지도를 만들지 못했습니다.");
+      setExportError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to export selection report map." : "선택 격자 보고서 지도를 만들지 못했습니다."));
     } finally {
       setExporting(false);
     }
@@ -599,7 +617,9 @@ function SpatialStudio({
   const askAboutSelection = () => {
     if (!selected) return;
     const place = selected.ADM_NM || selected.SGG_NM || region;
-    onAsk(`${place} ${selected.FTR_IDN} 격자의 ${metric.label} 등급과 위험 요인을 실제 데이터로 분석해줘`);
+    onAsk(locale === "en"
+      ? `Analyze the ${metric.label} grade and risk drivers for grid ${selected.FTR_IDN} in ${place} using actual data`
+      : `${place} ${selected.FTR_IDN} 격자의 ${metric.label} 등급과 위험 요인을 실제 데이터로 분석해줘`);
   };
 
   const explainSelectedFeature = async () => {
@@ -610,7 +630,7 @@ function SpatialStudio({
       const result = await api.spatialFeatureExplanation(region, String(selected.FTR_IDN), metricId);
       onShareSelection(result);
     } catch (reason) {
-      setSelectionError(reason instanceof Error ? reason.message : "선택 격자의 위험 원인을 분석하지 못했습니다.");
+      setSelectionError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to analyze risk drivers for selected grid." : "선택 격자의 위험 원인을 분석하지 못했습니다."));
     } finally {
       setOperationLoading(false);
     }
@@ -630,7 +650,7 @@ function SpatialStudio({
       });
       onSpatialOperation(result);
     } catch (reason) {
-      setSelectionError(reason instanceof Error ? reason.message : "주변 격자를 분석하지 못했습니다.");
+      setSelectionError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to analyze neighboring grids." : "주변 격자를 분석하지 못했습니다."));
     } finally {
       setOperationLoading(false);
     }
@@ -649,7 +669,7 @@ function SpatialStudio({
       });
       onSpatialOperation(result);
     } catch (reason) {
-      setSelectionError(reason instanceof Error ? reason.message : "핫스팟 군집을 분석하지 못했습니다.");
+      setSelectionError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to analyze hotspot clusters." : "핫스팟 군집을 분석하지 못했습니다."));
     } finally {
       setOperationLoading(false);
     }
@@ -660,13 +680,13 @@ function SpatialStudio({
     extent?: ExportExtent;
     geometry?: GeoJSONPolygon;
   } = {}) => {
-    if (!region) throw new Error("이미지를 만들 지역을 먼저 선택해주세요.");
+    if (!region) throw new Error(locale === "en" ? "Please select a region first." : "이미지를 만들 지역을 먼저 선택해주세요.");
     const background = options.background || (baseMap === "satellite" ? "satellite" : "composite");
     const extent = options.extent || "region";
     const geometry = options.geometry || (
       extent === "selection" ? selection?.geometry : extent === "viewport" ? viewportGeometry : undefined
     );
-    if (extent !== "region" && !geometry) throw new Error("저장할 지도 범위를 확인해주세요.");
+    if (extent !== "region" && !geometry) throw new Error(locale === "en" ? "Please verify the map extent to export." : "저장할 지도 범위를 확인해주세요.");
     const result = await api.spatialExport({
       region,
       metric: metricId,
@@ -688,7 +708,7 @@ function SpatialStudio({
       downloadInBrowser(result.download_url, result.filename);
       setExportOptionsOpen(false);
     } catch (reason) {
-      setExportError(reason instanceof Error ? reason.message : "지도 이미지를 만들지 못했습니다.");
+      setExportError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to export map image." : "지도 이미지를 만들지 못했습니다."));
     } finally {
       setExporting(false);
     }
@@ -706,7 +726,7 @@ function SpatialStudio({
       setAnnotationField(imported.suggested_label_field);
       setAnnotationVisible(true);
     } catch (reason) {
-      setAnnotationError(reason instanceof Error ? reason.message : "annotation 레이어를 불러오지 못했습니다.");
+      setAnnotationError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to import annotation layer." : "annotation 레이어를 불러오지 못했습니다."));
     } finally {
       setAnnotationLoading(false);
     }
@@ -721,11 +741,15 @@ function SpatialStudio({
     setExportError("");
     try {
       const result = await createMapImage();
-      const gradeText = grades.length ? `${grades.join("·")}등급` : "전체 등급";
+      const gradeText = locale === "en"
+        ? (grades.length ? `Grades ${grades.join("·")}` : "All Grades")
+        : (grades.length ? `${grades.join("·")}등급` : "전체 등급");
       onAddReportMaterial({
         source_id: materialKey,
-        question: `${metric.label} 공간분석 지도`,
-        answer: `${result.region}의 ${metric.label} ${gradeText} 격자 ${result.feature_count.toLocaleString()}개를 실제 GPKG로 표시한 지도입니다.`,
+        question: locale === "en" ? `${metric.label} Spatial Analysis Map` : `${metric.label} 공간분석 지도`,
+        answer: locale === "en"
+          ? `GPKG spatial map showing ${result.feature_count.toLocaleString("en-US")} ${metric.label} (${gradeText}) grid cells in ${result.region}.`
+          : `${result.region}의 ${metric.label} ${gradeText} 격자 ${result.feature_count.toLocaleString()}개를 실제 GPKG로 표시한 지도입니다.`,
         region: result.region,
         grounded: true,
         queries: [],
@@ -737,7 +761,7 @@ function SpatialStudio({
         },
       });
     } catch (reason) {
-      setExportError(reason instanceof Error ? reason.message : "보고서용 지도 이미지를 만들지 못했습니다.");
+      setExportError(reason instanceof Error ? reason.message : (locale === "en" ? "Failed to create report map image." : "보고서용 지도 이미지를 만들지 못했습니다."));
     } finally {
       setExporting(false);
     }
@@ -762,26 +786,26 @@ function SpatialStudio({
     .reverse()
     .find((operation) => !hiddenOperationIds.includes(operation.operation_id));
 
-  return <aside className="spatial-studio" aria-label="GPKG 공간분석">
+  return <aside className="spatial-studio" aria-label={t.spatialStudioAria}>
     <header className="spatial-header">
-      <div><h2>공간분석</h2></div>
-      <div className="spatial-header-meta"><i /> {region ? displayRegionName(region) : "지역 미선택"}<b>EPSG:5179 → 4326</b></div>
-      <button onClick={onClose} aria-label="공간분석 닫기">닫기</button>
+      <div><h2>{t.spatialTitle}</h2></div>
+      <div className="spatial-header-meta"><i /> {region ? displayRegionName(region) : t.spatialUnselected}<b>EPSG:5179 → 4326</b></div>
+      <button onClick={onClose} aria-label={t.spatialCloseAria}>{t.closeNav}</button>
     </header>
 
     <div
       className={`spatial-body ${layerCollapsed ? "layer-collapsed" : ""}`}
       style={{ "--layer-width": `${layerWidth}px` } as CSSProperties}
     >
-      {!layerCollapsed && <section className="layer-panel" aria-label="레이어 창">
-        <div className="panel-caption"><span>레이어</span><button onClick={() => setLayerCollapsed(true)} aria-label="레이어 창 접기">접기</button></div>
+      {!layerCollapsed && <section className="layer-panel" aria-label={t.spatialLayersAria}>
+        <div className="panel-caption"><span>{t.spatialLayersTitle}</span><button onClick={() => setLayerCollapsed(true)} aria-label={t.spatialCollapseAria}>{t.spatialCollapse}</button></div>
         <label className="layer-item">
           <input type="checkbox" checked={visible} onChange={(event) => setVisible(event.target.checked)} />
           <span className="layer-swatch" />
-          <span><strong>{layer?.name || "연안재해 위험 격자"}</strong><small>{layer ? `${layer.feature_count.toLocaleString()} features` : "불러오는 중"}</small></span>
+          <span><strong>{layer?.name || t.spatialDefaultLayerName}</strong><small>{layer ? `${layer.feature_count.toLocaleString(numLocale)} features` : t.spatialLoadingShort}</small></span>
         </label>
         {operationLayers.length > 0 && <>
-          <div className="layer-subtitle"><Layers3 size={13} /> 분석 결과 레이어</div>
+          <div className="layer-subtitle"><Layers3 size={13} /> {t.spatialResultLayers}</div>
           <div className="operation-layer-list">
             {operationLayers.map((operation) => {
               const visibleOperation = !hiddenOperationIds.includes(operation.operation_id);
@@ -795,35 +819,35 @@ function SpatialStudio({
                       ? [...current, operation.operation_id]
                       : current.filter((id) => id !== operation.operation_id))}
                   />
-                  <span><strong>{operation.name}</strong><small>{operation.stats.feature_count.toLocaleString()}개 격자</small></span>
+                  <span><strong>{operation.name}</strong><small>{t.gridCountUnit(operation.stats.feature_count)}</small></span>
                 </label>
                 {saved
-                  ? <button aria-label={`${operation.name} 임시 레이어 삭제`} onClick={() => onRemoveOperationLayer(operation.operation_id)}><X size={12} /></button>
-                  : <button aria-label={`${operation.name} 임시 레이어 저장`} onClick={() => onKeepOperationLayer(operation)}><BookmarkPlus size={12} /></button>}
+                  ? <button aria-label={locale === "en" ? `Delete temporary layer ${operation.name}` : `${operation.name} 임시 레이어 삭제`} onClick={() => onRemoveOperationLayer(operation.operation_id)}><X size={12} /></button>
+                  : <button aria-label={locale === "en" ? `Keep temporary layer ${operation.name}` : `${operation.name} 임시 레이어 저장`} onClick={() => onKeepOperationLayer(operation)}><BookmarkPlus size={12} /></button>}
               </div>;
             })}
           </div>
         </>}
-        <div className="layer-subtitle"><Image size={13} /> 배경지도</div>
-        <div className="basemap-switch" role="group" aria-label="배경지도 선택">
+        <div className="layer-subtitle"><Image size={13} /> {t.spatialBasemap}</div>
+        <div className="basemap-switch" role="group" aria-label={t.spatialBasemapAria}>
           <button
             className={baseMap === "street" ? "active" : ""}
-            aria-label="일반지도 배경지도"
+            aria-label={t.spatialBasemapStreetAria}
             aria-pressed={baseMap === "street"}
             onClick={() => setBaseMap("street")}
-          >일반지도</button>
+          >{t.spatialBasemapStreet}</button>
           <button
             className={baseMap === "satellite" ? "active" : ""}
-            aria-label="위성영상 배경지도"
+            aria-label={t.spatialBasemapSatAria}
             aria-pressed={baseMap === "satellite"}
             onClick={() => setBaseMap("satellite")}
-          >위성영상</button>
+          >{t.spatialBasemapSat}</button>
         </div>
-        <div className="layer-subtitle"><BarChart3 size={13} /> 격자 표시 기준</div>
+        <div className="layer-subtitle"><BarChart3 size={13} /> {t.spatialMetricSubtitle}</div>
         <label className="metric-select">
-          <span>평가항목</span>
+          <span>{t.spatialMetricLabel}</span>
           <select
-            aria-label="지도 평가항목"
+            aria-label={t.spatialMetricAria}
             value={metricId}
             onChange={(event) => setMetricId(event.target.value)}
           >
@@ -833,7 +857,7 @@ function SpatialStudio({
           </select>
           <small>{metric.group} · GPKG {metric.grade_column}</small>
         </label>
-        <div className="layer-subtitle"><SlidersHorizontal size={13} /> 위험 등급 필터</div>
+        <div className="layer-subtitle"><SlidersHorizontal size={13} /> {t.spatialGradeSubtitle}</div>
         <div className="grade-filter">
           {["5", "4", "3", "2", "1"].map((grade) => <button
             className={grades.includes(grade) ? "active" : ""}
@@ -841,7 +865,7 @@ function SpatialStudio({
             onClick={() => toggleGrade(grade)}
           >
             <i style={{ background: GRADE_COLORS[grade] }} />
-            <span>{grade}등급</span>
+            <span>{t.spatialGradeLabel(grade)}</span>
             <small>{metric.grade_counts[grade] || 0}</small>
             {grades.includes(grade) && <Check size={11} />}
           </button>)}
@@ -851,12 +875,12 @@ function SpatialStudio({
           className="hotspot-run"
           disabled={operationLoading || !region}
           onClick={analyzeCurrentHotspots}
-        ><BarChart3 size={13} /> {operationLoading ? "공간 연산 중" : "현재 조건 핫스팟 분석"}</button>
-        <div className="layer-subtitle"><MousePointer2 size={13} /> 사용자 지정 영역</div>
+        ><BarChart3 size={13} /> {operationLoading ? t.spatialHotspotRunning : t.spatialHotspotRun}</button>
+        <div className="layer-subtitle"><MousePointer2 size={13} /> {t.spatialSelectionSubtitle}</div>
         <div className="selection-tools">
           <button
             className={drawing ? "active" : ""}
-            aria-label="사용자 영역 그리기"
+            aria-label={locale === "en" ? "Draw custom area" : "사용자 영역 그리기"}
             aria-pressed={drawing}
             onClick={() => {
               if (!drawing) {
@@ -866,10 +890,10 @@ function SpatialStudio({
               }
               setDrawing((current) => !current);
             }}
-          >{drawing ? "점 지정 중" : "영역 그리기"}</button>
+          >{drawing ? t.spatialDrawActive : t.spatialDrawIdle}</button>
           <button
             className={boxSelecting ? "active" : ""}
-            aria-label="드래그로 영역 선택"
+            aria-label={locale === "en" ? "Select area by dragging" : "드래그로 영역 선택"}
             aria-pressed={boxSelecting}
             onClick={() => {
               if (!boxSelecting) {
@@ -881,76 +905,78 @@ function SpatialStudio({
               setBoxDrag(null);
               setBoxSelecting((current) => !current);
             }}
-          >{boxSelecting ? "드래그 중" : "드래그 선택"}</button>
+          >{boxSelecting ? t.spatialBoxActive : t.spatialBoxIdle}</button>
           <button
-            aria-label="선택 영역 분석 실행"
+            aria-label={locale === "en" ? "Analyze selected area" : "선택 영역 분석 실행"}
             disabled={selectionPoints.length < 3 || selectionLoading}
             onClick={() => analyzeArea()}
-          >{selectionLoading ? "분석 중" : "통계·중첩 분석"}</button>
+          >{selectionLoading ? t.spatialAnalyzeLoading : t.spatialAnalyzeRun}</button>
           <button
-            aria-label="마지막 꼭짓점 되돌리기"
+            aria-label={locale === "en" ? "Undo last vertex" : "마지막 꼭짓점 되돌리기"}
             disabled={!selectionPoints.length || selectionLoading}
             onClick={() => setSelectionPoints((current) => current.slice(0, -1))}
-          >되돌리기</button>
+          >{t.spatialUndo}</button>
           <button
-            aria-label="선택 영역 초기화"
+            aria-label={locale === "en" ? "Reset selection" : "선택 영역 초기화"}
             disabled={!selectionPoints.length && !selection}
             onClick={resetSelection}
-          >초기화</button>
+          >{t.spatialReset}</button>
         </div>
         <small className="selection-help">
           {drawing
-            ? `지도에서 꼭짓점을 클릭하세요 · 현재 ${selectionPoints.length}개`
+            ? t.spatialHelpDraw(selectionPoints.length)
             : boxSelecting
-              ? "지도를 드래그하면 놓는 즉시 그 범위가 선택·분석됩니다."
-              : "3개 이상의 꼭짓점으로 지정하거나, 드래그 선택으로 빠르게 훑어보세요."}
+              ? t.spatialHelpBox
+              : t.spatialHelpIdle}
         </small>
         {selectionPoints.length >= 3 && <div className="scenario-save-row">
           <input
-            aria-label="분석 시나리오 이름"
+            aria-label={locale === "en" ? "Scenario name" : "분석 시나리오 이름"}
             value={scenarioName}
-            placeholder="시나리오 이름"
+            placeholder={t.spatialScenarioPlaceholder}
             onChange={(event) => setScenarioName(event.target.value)}
           />
-          <button disabled={scenarioLoading} onClick={saveScenario}>저장</button>
+          <button disabled={scenarioLoading} onClick={saveScenario}>{t.spatialSave}</button>
         </div>}
         <button
           className="scenario-list-toggle"
-          aria-label="저장 시나리오 보기"
+          aria-label={locale === "en" ? "Toggle saved scenarios" : "저장 시나리오 보기"}
           aria-expanded={scenariosOpen}
           onClick={() => setScenariosOpen((current) => !current)}
-        >저장 시나리오 <span>{scenarios.length}</span></button>
+        >{t.spatialSavedScenarios} <span>{scenarios.length}</span></button>
         {scenariosOpen && <div className="scenario-list">
-          {scenarios.length === 0 && <small>저장된 시나리오가 없습니다.</small>}
+          {scenarios.length === 0 && <small>{t.spatialNoScenarios}</small>}
           {scenarios.map((scenario) => <div key={scenario.id}>
             <button disabled={scenarioLoading} onClick={() => runScenario(scenario)}>
               <strong>{scenario.name}</strong>
-              <small>{displayRegionName(scenario.region)} · {scenario.grades.length ? `${scenario.grades.join("·")}등급` : "전체 등급"}</small>
+              <small>{displayRegionName(scenario.region)} · {scenario.grades.length ? (locale === "en" ? `Grades ${scenario.grades.join("·")}` : `${scenario.grades.join("·")}등급`) : t.spatialAllGrades}</small>
             </button>
-            <button aria-label={`${scenario.name} 삭제`} disabled={scenarioLoading} onClick={() => deleteScenario(scenario.id)}><X size={12} /></button>
+            <button aria-label={locale === "en" ? `Delete ${scenario.name}` : `${scenario.name} 삭제`} disabled={scenarioLoading} onClick={() => deleteScenario(scenario.id)}><X size={12} /></button>
           </div>)}
         </div>}
         {selectionError && <small className="selection-error" role="alert">{selectionError}</small>}
         <label className="opacity-control">
-          <span>레이어 불투명도 <b>{opacity}%</b></span>
+          <span>{t.spatialOpacity} <b>{opacity}%</b></span>
           <input type="range" min="20" max="100" value={opacity} onChange={(event) => setOpacity(Number(event.target.value))} />
         </label>
         <div className="spatial-export-actions">
           <button
-            aria-label="현재 지도 이미지 저장"
+            aria-label={locale === "en" ? "Save current map image" : "현재 지도 이미지 저장"}
             disabled={exporting || !region}
             onClick={() => {
               setExportBackground(baseMap === "satellite" ? "satellite" : "composite");
               setExportOptionsOpen(true);
             }}
-          ><Download size={13} /> {exporting ? "이미지 생성 중" : "이미지 저장"}</button>
+          ><Download size={13} /> {exporting ? t.spatialSaveImageLoading : t.spatialSaveImage}</button>
           <button
             className={materialSelected ? "selected" : ""}
-            aria-label={materialSelected ? "현재 지도를 보고서에서 제외" : "현재 지도를 보고서에 추가"}
+            aria-label={materialSelected
+              ? (locale === "en" ? "Remove current map from report" : "현재 지도를 보고서에서 제외")
+              : (locale === "en" ? "Add current map to report" : "현재 지도를 보고서에 추가")}
             disabled={exporting || !region}
             onClick={toggleReportImage}
           >{materialSelected ? <BookMarked size={13} /> : <BookmarkPlus size={13} />}
-            {materialSelected ? "보고서에 담김" : "보고서에 추가"}
+            {materialSelected ? t.addedToReport : t.addToReport}
           </button>
           {exported && <a
             href={exported.download_url}
@@ -960,25 +986,25 @@ function SpatialStudio({
               downloadInBrowser(exported.download_url, exported.filename);
             }}
           >
-            <Download size={12} /> PNG 다운로드
+            <Download size={12} /> {t.spatialDownloadPng}
           </a>}
           {exportError && <small role="alert">{exportError}</small>}
         </div>
-        {exportOptionsOpen && <div className="map-export-dialog" role="dialog" aria-label="지도 이미지 저장 옵션">
-          <div className="map-export-dialog-head"><strong>이미지 저장 옵션</strong><button aria-label="지도 이미지 저장 옵션 닫기" onClick={() => setExportOptionsOpen(false)}><X size={13} /></button></div>
+        {exportOptionsOpen && <div className="map-export-dialog" role="dialog" aria-label={t.spatialExportDialogAria}>
+          <div className="map-export-dialog-head"><strong>{t.spatialExportDialogTitle}</strong><button aria-label={locale === "en" ? "Close export options" : "지도 이미지 저장 옵션 닫기"} onClick={() => setExportOptionsOpen(false)}><X size={13} /></button></div>
           <fieldset>
-            <legend>백그라운드</legend>
+            <legend>{t.spatialExportBg}</legend>
             {([
-              ["satellite", "위성영상"], ["composite", "종합지도"], ["transparent", "투명"],
+              ["satellite", t.spatialExportBgSat], ["composite", t.spatialExportBgComp], ["transparent", t.spatialExportBgTrans],
             ] as Array<[ExportBackground, string]>).map(([value, label]) => <label key={value}>
               <input type="radio" name="export-background" value={value} checked={exportBackground === value} onChange={() => setExportBackground(value)} />
               <span>{label}</span>
             </label>)}
           </fieldset>
           <fieldset>
-            <legend>대상지역</legend>
+            <legend>{t.spatialExportExtent}</legend>
             {([
-              ["region", "지역 전체"], ["viewport", "현재 화면"], ["selection", "선택 격자"],
+              ["region", t.spatialExportExtRegion], ["viewport", t.spatialExportExtView], ["selection", t.spatialExportExtSel],
             ] as Array<[ExportExtent, string]>).map(([value, label]) => <label key={value} className={value === "selection" && !selection ? "disabled" : ""}>
               <input
                 type="radio"
@@ -992,21 +1018,21 @@ function SpatialStudio({
             </label>)}
           </fieldset>
           <button className="map-export-confirm" disabled={exporting} onClick={saveMapImage}>
-            <Download size={13} /> {exporting ? "생성 중" : "옵션대로 이미지 생성"}
+            <Download size={13} /> {exporting ? t.spatialExportCreating : t.spatialExportConfirm}
           </button>
         </div>}
-        <div className="layer-subtitle"><Upload size={13} /> 지역 annotation</div>
+        <div className="layer-subtitle"><Upload size={13} /> {t.spatialAnnotationSubtitle}</div>
         <label className="annotation-upload">
           <input
             type="file"
             multiple
-            accept=".zip,.shp,.shx,.dbf,.prj,.cpg"
-            aria-label="지역 annotation 파일 업로드"
+            accept={locale === "en" || demoMode ? ".shp,.shx,.dbf,.prj,.cpg,.zip,.geojson,.json" : ".zip,.shp,.shx,.dbf,.prj,.cpg"}
+            aria-label={locale === "en" ? "Upload annotation vector file" : "지역 annotation 파일 업로드"}
             onChange={uploadAnnotation}
           />
-          <Upload size={13} /> {annotationLoading ? "레이어 변환 중" : "Shapefile 불러오기"}
+          <Upload size={13} /> {annotationLoading ? t.spatialAnnotationUploading : t.spatialAnnotationBtn}
         </label>
-        <small className="annotation-help">ZIP 또는 SHP·SHX·DBF·PRJ 파일을 함께 선택</small>
+        <small className="annotation-help">{t.spatialAnnotationHelp}</small>
         {annotationError && <small className="annotation-error" role="alert">{annotationError}</small>}
         {annotation && <div className="annotation-layer-item">
           <div>
@@ -1016,14 +1042,14 @@ function SpatialStudio({
                 checked={annotationVisible}
                 onChange={(event) => setAnnotationVisible(event.target.checked)}
               />
-              <span><strong>{annotation.name}</strong><small>{annotation.feature_count.toLocaleString()} features</small></span>
+              <span><strong>{annotation.name}</strong><small>{annotation.feature_count.toLocaleString(numLocale)} features</small></span>
             </label>
-            <button aria-label="annotation 레이어 제거" onClick={() => setAnnotation(null)}><X size={13} /> 제거</button>
+            <button aria-label={locale === "en" ? "Remove annotation layer" : "annotation 레이어 제거"} onClick={() => setAnnotation(null)}><X size={13} /> {t.spatialAnnotationRemove}</button>
           </div>
           <label className="annotation-field">
-            <span>표시 필드</span>
+            <span>{t.spatialAnnotationField}</span>
             <select
-              aria-label="annotation 표시 필드"
+              aria-label={locale === "en" ? "Annotation label field" : "annotation 표시 필드"}
               value={annotationField}
               onChange={(event) => setAnnotationField(event.target.value)}
             >
@@ -1031,13 +1057,13 @@ function SpatialStudio({
             </select>
           </label>
         </div>}
-        <div className="layer-source"><Database size={14} /><span><strong>GeoPackage</strong><small>본평가_평가완료_시각화</small></span></div>
+        <div className="layer-source"><Database size={14} /><span><strong>GeoPackage</strong><small>{demoMode ? "demo_risk_en.gpkg" : "본평가_평가완료_시각화"}</small></span></div>
       </section>}
 
       {!layerCollapsed && <div
         className="layer-resizer"
         role="separator"
-        aria-label="레이어 창 너비 조절"
+        aria-label={locale === "en" ? "Resize layers panel" : "레이어 창 너비 조절"}
         aria-orientation="vertical"
         aria-valuemin={220}
         aria-valuemax={380}
@@ -1051,12 +1077,12 @@ function SpatialStudio({
       />}
 
       <section className="map-workspace">
-        {layerCollapsed && <button className="layer-expand" onClick={() => setLayerCollapsed(false)} aria-label="레이어 창 펼치기">레이어 펼치기</button>}
+        {layerCollapsed && <button className="layer-expand" onClick={() => setLayerCollapsed(false)} aria-label={t.spatialExpandAria}>{t.spatialExpand}</button>}
         <div className="map-toolbar">
-          <span><MousePointer2 size={14} /> 피처를 클릭해 속성 조회</span>
+          <span><MousePointer2 size={14} /> {t.spatialToolbarHint}</span>
           {context && <span className="conversation-context"><MessageSquareText size={13} /> {context}</span>}
           {focusNames.length > 0 && <span className="map-focus-context">{focusNames.join(" · ")}</span>}
-          <strong>{loading ? "조회 중" : `${activeCount.toLocaleString()}개 대상 · ${features.length.toLocaleString()}개 표시`}</strong>
+          <strong>{loading ? t.spatialToolbarLoading : t.spatialToolbarCounts(activeCount, features.length)}</strong>
         </div>
         <div className="map-canvas">
           <MapContainer center={[35.15, 129.11]} zoom={12} zoomControl preferCanvas className="leaflet-map">
@@ -1089,7 +1115,10 @@ function SpatialStudio({
               style={(feature) => featureStyle(feature, opacity, selectedId, metric.grade_column)}
               onEachFeature={(feature, mapLayer) => {
                 const properties = feature.properties as Properties;
-                const content = `${properties.ADM_NM || "격자"} · ${metric.label} ${properties[metric.grade_column] || "-"}등급`;
+                const gradeVal = properties[metric.grade_column] ?? "-";
+                const content = locale === "en"
+                  ? `${properties.ADM_NM || "Grid"} · ${metric.label} Grade ${gradeVal}`
+                  : `${properties.ADM_NM || "격자"} · ${metric.label} ${gradeVal}등급`;
                 mapLayer.on("mouseover", (event) => {
                   const map = (event.target as unknown as { _map?: LeafletMap })._map;
                   const latlng = (event as unknown as { latlng: LatLngExpression }).latlng;
@@ -1177,16 +1206,17 @@ function SpatialStudio({
             {latestVisibleOperation && latestVisibleOperation.feature_collection.features.length > 0
               && <FitToFeatures collection={latestVisibleOperation.feature_collection} />}
           </MapContainer>
-          {loading && <div className="map-loading"><span /><p>GPKG 공간 레이어를 조회하고 있습니다.</p></div>}
+          {loading && <div className="map-loading"><span /><p>{t.spatialLoadingMap}</p></div>}
           {error && <div className="map-error"><CircleAlert size={16} /> {error}</div>}
           <div className="map-legend">
-            <strong>{metric.label} 등급</strong>
+            <strong>{metric.label}{t.spatialLegendGradeSuffix}</strong>
             {["1", "2", "3", "4", "5"].map((grade) => <span key={grade}><i style={{ background: GRADE_COLORS[grade] }} /> {grade}</span>)}
-            {(metric.grade_counts[""] || 0) > 0 && <span><i style={{ background: "#9aa8b8" }} /> 미평가</span>}
+            {(metric.grade_counts[""] || 0) > 0 && <span><i style={{ background: "#9aa8b8" }} /> {t.spatialUnassessed}</span>}
           </div>
           {selected && <FeatureInspector
             properties={selected}
             metric={metric}
+            locale={locale}
             loading={operationLoading}
             onAsk={askAboutSelection}
             onExplain={explainSelectedFeature}
@@ -1203,6 +1233,7 @@ function SpatialStudio({
               operation={operation}
               saved={saved}
               reportSelected={reportSelected}
+              locale={locale}
               onKeep={() => onKeepOperationLayer(operation)}
               onToggleReport={() => reportSelected
                 ? onRemoveReportMaterial(reportId)
@@ -1210,41 +1241,41 @@ function SpatialStudio({
             />;
           })()}
           {selection && <div className="selection-result-card">
-            <div><span>선택 영역 분석</span><button aria-label="선택 영역 분석 닫기" onClick={() => setSelection(null)}><X size={13} /></button></div>
+            <div><span>{t.spatialSelectionCardTitle}</span><button aria-label={locale === "en" ? "Close selection analysis" : "선택 영역 분석 닫기"} onClick={() => setSelection(null)}><X size={13} /></button></div>
             <strong>{selection.summary}</strong>
             <dl className="selection-metrics">
-              <div><dt>선택 격자</dt><dd>{selection.stats.selected_count.toLocaleString()}개</dd></div>
-              <div><dt>평균 등급</dt><dd>{selection.stats.average_grade ?? "-"}</dd></div>
-              <div><dt>4·5등급</dt><dd>{selection.stats.high_risk_count.toLocaleString()}개 · {selection.stats.high_risk_pct}%</dd></div>
+              <div><dt>{t.selectionSelectedGrids}</dt><dd>{locale === "en" ? selection.stats.selected_count.toLocaleString(numLocale) : `${selection.stats.selected_count.toLocaleString(numLocale)}개`}</dd></div>
+              <div><dt>{t.selectionAvgGrade}</dt><dd>{selection.stats.average_grade ?? "-"}</dd></div>
+              <div><dt>{t.selectionHighRisk}</dt><dd>{locale === "en" ? `${selection.stats.high_risk_count.toLocaleString(numLocale)} · ${selection.stats.high_risk_pct}%` : `${selection.stats.high_risk_count.toLocaleString(numLocale)}개 · ${selection.stats.high_risk_pct}%`}</dd></div>
             </dl>
-            <p className="selection-inline-note">상세 표(항목별 중첩·원인 요인)는 대화창 카드에 표시됩니다.</p>
+            <p className="selection-inline-note">{t.spatialSelectionInlineNote}</p>
             <div className="selection-result-actions">
-              <button disabled={sharingSelection} onClick={shareSelection}><MessageSquareText size={13} /> {sharingSelection ? "분석 정리 중" : "채팅에 분석 표시"}</button>
+              <button disabled={sharingSelection} onClick={shareSelection}><MessageSquareText size={13} /> {sharingSelection ? t.spatialSharingToChat : t.spatialShareToChat}</button>
               <button disabled={exporting} className={selectionMaterialSelected ? "selected" : ""} onClick={toggleSelectionMaterial}>
                 {selectionMaterialSelected ? <BookMarked size={13} /> : <BookmarkPlus size={13} />}
-                {selectionMaterialSelected ? "보고서 자료에 포함됨" : "보고서 자료에 추가"}
+                {selectionMaterialSelected ? t.comparisonIncluded : t.selectionAddReport}
               </button>
               {!comparisonBase ? <button type="button" onClick={saveComparisonBase}>
-                A 영역으로 저장
+                {t.spatialSaveAsA}
               </button> : <button type="button" disabled={selectionLoading} onClick={compareAreas}>
-                {selectionLoading ? "비교 중" : "A/B 비교 실행"}
+                {selectionLoading ? t.spatialComparing : t.spatialCompareAB}
               </button>}
               <button type="button" disabled={selectionMcpLoading} onClick={() => void runSelectionMcp()}>
-                <Sparkles size={13} /> {selectionMcpLoading ? "시각화 생성 중" : "MCP 시각화"}
+                <Sparkles size={13} /> {selectionMcpLoading ? t.spatialMcpCreating : t.spatialMcpVis}
               </button>
             </div>
             {selectionMcpError && <small className="selection-error" role="alert">{selectionMcpError}</small>}
           </div>}
           {selectionComparison && <div className="selection-comparison-card">
             <div>
-              <span>선택 영역 A/B 비교</span>
-              <button aria-label="A/B 영역 비교 닫기" onClick={() => setSelectionComparison(null)}><X size={13} /></button>
+              <span>{t.spatialABTitle}</span>
+              <button aria-label={locale === "en" ? "Close A/B comparison" : "A/B 영역 비교 닫기"} onClick={() => setSelectionComparison(null)}><X size={13} /></button>
             </div>
             <strong>{selectionComparison.summary}</strong>
             <dl>
-              <div><dt>A 영역</dt><dd>{selectionComparison.area_a.stats.selected_count.toLocaleString()}개 · {selectionComparison.area_a.stats.high_risk_pct}%</dd></div>
-              <div><dt>B 영역</dt><dd>{selectionComparison.area_b.stats.selected_count.toLocaleString()}개 · {selectionComparison.area_b.stats.high_risk_pct}%</dd></div>
-              <div><dt>고위험 격차</dt><dd>{selectionComparison.difference.high_risk_pct_point > 0 ? "+" : ""}{selectionComparison.difference.high_risk_pct_point}%p</dd></div>
+              <div><dt>{t.spatialAreaA}</dt><dd>{locale === "en" ? `${selectionComparison.area_a.stats.selected_count.toLocaleString(numLocale)} · ${selectionComparison.area_a.stats.high_risk_pct}%` : `${selectionComparison.area_a.stats.selected_count.toLocaleString(numLocale)}개 · ${selectionComparison.area_a.stats.high_risk_pct}%`}</dd></div>
+              <div><dt>{t.spatialAreaB}</dt><dd>{locale === "en" ? `${selectionComparison.area_b.stats.selected_count.toLocaleString(numLocale)} · ${selectionComparison.area_b.stats.high_risk_pct}%` : `${selectionComparison.area_b.stats.selected_count.toLocaleString(numLocale)}개 · ${selectionComparison.area_b.stats.high_risk_pct}%`}</dd></div>
+              <div><dt>{t.spatialRiskGap}</dt><dd>{selectionComparison.difference.high_risk_pct_point > 0 ? "+" : ""}{selectionComparison.difference.high_risk_pct_point}%p</dd></div>
             </dl>
             <button
               type="button"
@@ -1252,7 +1283,7 @@ function SpatialStudio({
                 source_id: `selection-compare:${selectionComparison.area_a.selection_id}:${selectionComparison.area_b.selection_id}`,
                 ...selectionComparison.report_material,
               })}
-            ><BookmarkPlus size={13} /> 비교 결과를 보고서에 추가</button>
+            ><BookmarkPlus size={13} /> {t.spatialAddCompareToReport}</button>
           </div>}
         </div>
 
@@ -1263,13 +1294,13 @@ function SpatialStudio({
           {tableOpen && <div
             className="attribute-resizer"
             role="separator"
-            aria-label="지도와 속성 테이블 높이 조절"
+            aria-label={locale === "en" ? "Resize map and attribute table" : "지도와 속성 테이블 높이 조절"}
             aria-orientation="horizontal"
             aria-valuemin={ATTRIBUTE_TABLE_MIN_HEIGHT}
             aria-valuemax={attributeTableMaxHeight(window.innerHeight)}
             aria-valuenow={tableHeight}
             tabIndex={0}
-            title="드래그하여 지도와 속성 테이블 비율 조절"
+            title={t.spatialAttrResizeTitle}
             onMouseDown={startAttributeTableResize}
             onKeyDown={(event) => {
               if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
@@ -1282,16 +1313,21 @@ function SpatialStudio({
             }}
           ><span /></div>}
           <button className="attribute-toggle" onClick={() => setTableOpen(!tableOpen)}>
-            <PanelBottom size={14} /><strong>속성 테이블</strong><span>{features.length.toLocaleString()}개 피처</span><ChevronDown size={14} />
+            <PanelBottom size={14} /><strong>{t.spatialAttrTable}</strong><span>{t.spatialAttrFeatures(features.length)}</span><ChevronDown size={14} />
           </button>
           {tableOpen && <div className="attribute-table"><table><thead><tr>
-            <th>격자 ID</th><th>읍·면·동</th><th>위해성</th><th>노출성</th><th>취약성</th><th>{metric.label} 등급</th>
+            <th>{t.spatialAttrCols.id}</th><th>{t.spatialAttrCols.adm}</th><th>{t.spatialAttrCols.hazard}</th><th>{t.spatialAttrCols.exposure}</th><th>{t.spatialAttrCols.sensitivity}</th><th>{metric.label}{t.spatialLegendGradeSuffix}</th>
           </tr></thead><tbody>
             {rows.map((feature, index) => {
               const properties = feature.properties as Properties;
               const id = String(properties.FTR_IDN || index);
               return <tr className={id === selectedId ? "selected" : ""} key={id} onClick={() => setSelected(properties)}>
-                <td>{properties.FTR_IDN}</td><td>{properties.ADM_NM}</td><td>{properties["위해성지수_등급"]}</td><td>{properties["노출성지수_등급"]}</td><td>{properties["취약성지수(가중)_등급"]}</td><td><Grade grade={properties[metric.grade_column]} /></td>
+                <td>{properties.FTR_IDN}</td>
+                <td>{properties.ADM_NM}</td>
+                <td>{properties["위해성지수_등급"] ?? properties["hazard_index_grade"]}</td>
+                <td>{properties["노출성지수_등급"] ?? properties["exposure_index_grade"]}</td>
+                <td>{properties["취약성지수(가중)_등급"] ?? properties["sensitivity_index_grade"]}</td>
+                <td><Grade grade={properties[metric.grade_column]} locale={locale} /></td>
               </tr>;
             })}
           </tbody></table></div>}
@@ -1417,6 +1453,7 @@ function MapViewportReporter({ onChange }: { onChange: (geometry: GeoJSONPolygon
 function FeatureInspector({
   properties,
   metric,
+  locale = "ko",
   loading,
   onAsk,
   onExplain,
@@ -1425,32 +1462,36 @@ function FeatureInspector({
 }: {
   properties: Properties;
   metric: SpatialGradeMetric;
+  locale?: Locale;
   loading: boolean;
   onAsk: () => void;
   onExplain: () => void;
   onNeighborhood: (distanceM: number) => void;
   onClose: () => void;
 }) {
-  const labels = metric.grade_column === DEFAULT_METRIC.grade_column
-    ? PROPERTY_LABELS
-    : { ...PROPERTY_LABELS, [metric.grade_column]: metric.label };
+  const t = UI_TEXT[locale];
+  const baseLabels = PROPERTY_LABELS[locale];
+  const fallbackCol = defaultMetric(locale).grade_column;
+  const labels = metric.grade_column === fallbackCol
+    ? baseLabels
+    : { ...baseLabels, [metric.grade_column]: metric.label };
   return <div className="feature-inspector">
-    <div className="inspector-head"><span>선택 피처</span><button onClick={onClose} aria-label="선택 피처 닫기">닫기</button></div>
+    <div className="inspector-head"><span>{t.spatialInspectorTitle}</span><button onClick={onClose} aria-label={locale === "en" ? "Close selected cell" : "선택 피처 닫기"}>{t.closeNav}</button></div>
     <strong>{properties.ADM_NM || properties.SGG_NM}</strong>
     <small>{properties.FTR_IDN}</small>
-    <dl>{Object.entries(labels).map(([key, label]) => properties[key] != null && <div className={key === metric.grade_column ? "active-metric" : ""} key={key}><dt>{label}</dt><dd>{key.endsWith("등급") ? <Grade grade={properties[key]} /> : properties[key]}</dd></div>)}</dl>
+    <dl>{Object.entries(labels).map(([key, label]) => properties[key] != null && <div className={key === metric.grade_column ? "active-metric" : ""} key={key}><dt>{label}</dt><dd>{key.endsWith("등급") || key.endsWith("_grade") ? <Grade grade={properties[key]} locale={locale} /> : properties[key]}</dd></div>)}</dl>
     <div className="feature-spatial-actions">
-      <button disabled={loading} onClick={onExplain}><MessageSquareText size={14} /> 왜 위험한지 분석</button>
-      <button disabled={loading} onClick={() => onNeighborhood(0)}>인접 격자</button>
-      <button disabled={loading} onClick={() => onNeighborhood(500)}>500m 주변</button>
-      <button disabled={loading} onClick={onAsk}>질문으로 이어가기</button>
+      <button disabled={loading} onClick={onExplain}><MessageSquareText size={14} /> {t.spatialInspectorExplain}</button>
+      <button disabled={loading} onClick={() => onNeighborhood(0)}>{t.spatialInspectorAdj}</button>
+      <button disabled={loading} onClick={() => onNeighborhood(500)}>{t.spatialInspector500m}</button>
+      <button disabled={loading} onClick={onAsk}>{t.spatialInspectorAsk}</button>
     </div>
   </div>;
 }
 
-function Grade({ grade }: { grade: string | number | null }) {
+function Grade({ grade, locale = "ko" }: { grade: string | number | null; locale?: Locale }) {
   const value = String(grade || "-");
-  return <span className="grade-value"><i style={{ background: GRADE_COLORS[value] || "#9aa8b8" }} /> {value}등급</span>;
+  return <span className="grade-value"><i style={{ background: GRADE_COLORS[value] || "#9aa8b8" }} /> {locale === "en" ? `Grade ${value}` : `${value}등급`}</span>;
 }
 
 export default SpatialStudio;

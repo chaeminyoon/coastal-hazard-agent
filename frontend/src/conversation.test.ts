@@ -6,9 +6,12 @@ import {
   displayRegionText,
   gradesFromPrompt,
   isExplicitReportCommand,
+  isRegionSelectionRequest,
   isReportRequest,
+  isRevisionRequest,
   resolveRegionFromPrompt,
   resolveRegionsFromPrompt,
+  resolveRevisionSection,
   spatialOperationFromPrompt,
 } from "./conversation";
 
@@ -105,5 +108,73 @@ describe("spatialOperationFromPrompt", () => {
   it("routes concentration questions to hotspot analysis", () => {
     expect(spatialOperationFromPrompt("고위험 격자가 몰린 핫스팟을 찾아줘"))
       .toEqual({ kind: "hotspot" });
+  });
+});
+
+describe("English conversation parsers", () => {
+  const demoRegions = [
+    { name: "Bayview", districts: ["Harbor District", "Lighthouse District"] },
+  ];
+
+  it("extracts English spatial neighborhood, hotspot, and filter operations", () => {
+    expect(spatialOperationFromPrompt("Analyze 500m around DEMO-0001"))
+      .toEqual({ kind: "neighborhood", ftrId: "DEMO-0001", distanceM: 500 });
+    expect(spatialOperationFromPrompt("Show cells adjacent to grid DEMO-0001"))
+      .toEqual({ kind: "neighborhood", ftrId: "DEMO-0001", distanceM: 0 });
+    expect(spatialOperationFromPrompt("Find high-risk hotspot clusters"))
+      .toEqual({ kind: "hotspot" });
+    expect(spatialOperationFromPrompt("Show grade 4-5 Strong Wind cells on map"))
+      .toEqual({ kind: "filter" });
+    expect(spatialOperationFromPrompt("filter Flood Zone Area grade 5"))
+      .toEqual({ kind: "filter" });
+    expect(spatialOperationFromPrompt("Show unassessed Sea Level Rise grid cells in Bayview Harbor District"))
+      .toBeNull();
+  });
+
+  it("resolves English regions case-insensitively including region-wide comparisons", () => {
+    expect(resolveRegionFromPrompt(
+      "Compare high-risk neighborhoods in bayview harbor district",
+      demoRegions,
+      "Bayview",
+    )).toEqual({
+      sido: "Bayview",
+      district: "Harbor District",
+      label: "Bayview Harbor District",
+    });
+
+    expect(resolveRegionsFromPrompt(
+      "Compare Harbor District and all of Bayview",
+      demoRegions,
+    )).toEqual([
+      { sido: "Bayview", district: "", label: "Bayview" },
+      { sido: "Bayview", district: "Harbor District", label: "Bayview Harbor District" },
+    ]);
+  });
+
+  it("recognizes /report commands, natural-language report requests, and negations", () => {
+    expect(isExplicitReportCommand("/report")).toBe(true);
+    expect(isExplicitReportCommand("Generate a report")).toBe(false);
+    expect(isReportRequest("/report")).toBe(true);
+    expect(isReportRequest("Generate a comprehensive coastal risk report for Bayview Harbor District"))
+      .toBe(true);
+    expect(isReportRequest("Do not create a report, just summarize the top neighborhoods"))
+      .toBe(false);
+    expect(isReportRequest("Don't generate a report yet"))
+      .toBe(false);
+  });
+
+  it("parses English grade filters, region selection requests, and revision commands", () => {
+    expect(gradesFromPrompt("Clear grade filter", ["4", "5"])).toEqual([]);
+    expect(gradesFromPrompt("Show all grades", ["5"])).toEqual([]);
+    expect(gradesFromPrompt("Focus on high-risk cells", [])).toEqual(["4", "5"]);
+    expect(gradesFromPrompt("Filter grades 4 and 5", [])).toEqual(["4", "5"]);
+    expect(gradesFromPrompt("Show grade 3 cells", [])).toEqual(["3"]);
+
+    expect(isRegionSelectionRequest("Switch region to Lighthouse District")).toBe(true);
+    expect(isRevisionRequest("Shorten the Policy Recommendations section")).toBe(true);
+    expect(resolveRevisionSection(
+      "Shorten the Policy Recommendations section",
+      "# Report\n\n### 6.2 Policy Recommendations\n\nExisting text",
+    )).toBe("6.2 Policy Recommendations");
   });
 });

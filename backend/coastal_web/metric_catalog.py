@@ -46,17 +46,68 @@ _DEFINITIONS = (
 )
 
 
-def metric_definitions() -> list[dict]:
-    return [dict(item) for item in _DEFINITIONS]
+_DEFINITIONS_EN = (
+    {
+        "id": "high_risk_ratio",
+        "label": "High-Risk Ratio",
+        "description": "Share of Grade 4–5 grid cells within each group",
+        "numerator": "Count of Grade 4–5 cells in the group",
+        "denominator": "Total valid cells in the group",
+        "unit": "%",
+        "sql": (
+            'COUNT(*) FILTER (WHERE TRY_CAST("risk_index_grade" AS INTEGER) IN (4, 5)) '
+            "* 100.0 / NULLIF(COUNT(*), 0)"
+        ),
+    },
+    {
+        "id": "high_risk_share",
+        "label": "Share of Total High-Risk Cells",
+        "description": "Proportion of all high-risk cells in the parent region belonging to each group",
+        "numerator": "Count of Grade 4–5 cells in the group",
+        "denominator": "Total Grade 4–5 cells across the parent region",
+        "unit": "%",
+        "sql": (
+            "group_high_risk_count * 100.0 / "
+            "NULLIF(SUM(group_high_risk_count) OVER (), 0)"
+        ),
+    },
+    {
+        "id": "average_risk_grade",
+        "label": "Average Risk Grade",
+        "description": "Arithmetic mean of valid overall risk index grades",
+        "numerator": "Sum of valid overall risk index grades",
+        "denominator": "Count of cells with a valid risk index grade",
+        "unit": "grade",
+        "sql": 'AVG(TRY_CAST("risk_index_grade" AS DOUBLE))',
+    },
+    {
+        "id": "high_risk_concentration",
+        "label": "High-Risk Concentration",
+        "description": "Ratio of a subgroup's high-risk share to the parent region's overall high-risk ratio",
+        "numerator": "Subgroup high-risk ratio",
+        "denominator": "Parent region high-risk ratio",
+        "unit": "x",
+        "sql": "group_high_risk_ratio / NULLIF(parent_high_risk_ratio, 0)",
+    },
+)
 
 
-def metric_definition(metric_id: str) -> dict | None:
-    return next((dict(item) for item in _DEFINITIONS if item["id"] == metric_id), None)
+def metric_definitions(locale: str = "ko") -> list[dict]:
+    items = _DEFINITIONS_EN if locale == "en" else _DEFINITIONS
+    return [dict(item) for item in items]
 
 
-def resolve_metric_question(question: str) -> dict:
-    compact = "".join(str(question).split())
-    definitions = {item["id"]: item for item in metric_definitions()}
+def metric_definition(metric_id: str, locale: str = "ko") -> dict | None:
+    items = _DEFINITIONS_EN if locale == "en" else _DEFINITIONS
+    return next((dict(item) for item in items if item["id"] == metric_id), None)
+
+
+def resolve_metric_question(question: str, locale: str = "ko") -> dict:
+    raw = str(question)
+    compact = "".join(raw.split())
+    lowered = " ".join(raw.lower().split())
+    definitions = {item["id"]: item for item in metric_definitions(locale=locale)}
+
     if "고위험" in compact and any(
         token in compact for token in ("구성비", "차지하는비중", "전체고위험중")
     ):
@@ -65,26 +116,92 @@ def resolve_metric_question(question: str) -> dict:
             "selected_metric_id": "high_risk_share",
             "choices": [],
         }
-    if "고위험" not in compact or "비율" not in compact:
-        return {"ambiguous": False, "selected_metric_id": None, "choices": []}
-    if any(token in compact for token in ("전체격자대비", "자체대비", "해당지역전체")):
+    if "고위험" in compact and "비율" in compact:
+        if any(token in compact for token in ("전체격자대비", "자체대비", "해당지역전체")):
+            return {
+                "ambiguous": False,
+                "selected_metric_id": "high_risk_ratio",
+                "choices": [],
+            }
+        if any(token in compact for token in ("읍면동", "동별", "지역별", "시군구별")):
+            return {
+                "ambiguous": True,
+                "selected_metric_id": None,
+                "question": (
+                    "Which definition of high-risk ratio should be used?"
+                    if locale == "en"
+                    else "어떤 기준의 고위험 비율을 계산할까요?"
+                ),
+                "choices": [
+                    definitions["high_risk_ratio"],
+                    definitions["high_risk_share"],
+                ],
+            }
         return {
             "ambiguous": False,
             "selected_metric_id": "high_risk_ratio",
             "choices": [],
         }
-    if any(token in compact for token in ("읍면동", "동별", "지역별", "시군구별")):
+
+    has_high_risk = "high-risk" in lowered or "high risk" in lowered
+    if has_high_risk and any(
+        token in lowered
+        for token in (
+            "share of total",
+            "share of all",
+            "proportion of all",
+            "composition",
+            "among all high-risk",
+            "among all high risk",
+        )
+    ):
         return {
-            "ambiguous": True,
-            "selected_metric_id": None,
-            "question": "어떤 기준의 고위험 비율을 계산할까요?",
-            "choices": [
-                definitions["high_risk_ratio"],
-                definitions["high_risk_share"],
-            ],
+            "ambiguous": False,
+            "selected_metric_id": "high_risk_share",
+            "choices": [],
         }
-    return {
-        "ambiguous": False,
-        "selected_metric_id": "high_risk_ratio",
-        "choices": [],
-    }
+    if has_high_risk and any(
+        token in lowered for token in ("ratio", "rate", "percentage", "share", "proportion")
+    ):
+        if any(
+            token in lowered
+            for token in ("within each", "total cells in", "own cells", "within group", "total grid cells")
+        ):
+            return {
+                "ambiguous": False,
+                "selected_metric_id": "high_risk_ratio",
+                "choices": [],
+            }
+        if any(
+            token in lowered
+            for token in (
+                "by neighborhood",
+                "by district",
+                "by subregion",
+                "subregions",
+                "neighborhoods",
+                "districts",
+                "per district",
+                "per neighborhood",
+            )
+        ):
+            return {
+                "ambiguous": True,
+                "selected_metric_id": None,
+                "question": (
+                    "Which definition of high-risk ratio should be used?"
+                    if locale == "en"
+                    else "어떤 기준의 고위험 비율을 계산할까요?"
+                ),
+                "choices": [
+                    definitions["high_risk_ratio"],
+                    definitions["high_risk_share"],
+                ],
+            }
+        return {
+            "ambiguous": False,
+            "selected_metric_id": "high_risk_ratio",
+            "choices": [],
+        }
+
+    return {"ambiguous": False, "selected_metric_id": None, "choices": []}

@@ -3,8 +3,10 @@ import type { FeatureCollection, Polygon } from "geojson";
 export type Region = { name: string; districts: string[] };
 export type HealthReadyStatus = {
   status?: string;
+  locale?: "ko" | "en";
   checks?: Record<string, boolean>;
 };
+export type HealthReadyResponse = HealthReadyStatus;
 export type AuthUser = { id: string; username: string; role: "admin" | "user" };
 export type AdminUser = AuthUser & { is_active: boolean; created_at: string };
 export type UserSession = {
@@ -433,6 +435,7 @@ export type SpatialScenario = {
 
 let csrfToken = "";
 let authenticatedUser: AuthUser | null = null;
+let apiLocale: "ko" | "en" = "ko";
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
@@ -457,7 +460,9 @@ function apiErrorMessage(body: { detail?: unknown }, status: number) {
       ? messages.join(" · ")
       : detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string"
         ? detail.message
-        : `요청에 실패했습니다. (${status})`;
+        : apiLocale === "en"
+          ? `Request failed (${status}).`
+          : `요청에 실패했습니다. (${status})`;
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -543,7 +548,9 @@ async function streamQuery(
       data?: QueryResult;
     };
     if (event.type === "status" && event.message) options.onStatus?.(event.message);
-    if (event.type === "error") throw new Error(event.message || "데이터 질의에 실패했습니다.");
+    if (event.type === "error") {
+      throw new Error(event.message || (apiLocale === "en" ? "Data query failed." : "데이터 질의에 실패했습니다."));
+    }
     if (event.type === "result" && event.data) result = event.data;
   };
 
@@ -556,11 +563,16 @@ async function streamQuery(
     if (done) break;
   }
   consume(buffer);
-  if (!result) throw new Error("데이터 질의 결과를 받지 못했습니다.");
+  if (!result) {
+    throw new Error(apiLocale === "en" ? "No query result received." : "데이터 질의 결과를 받지 못했습니다.");
+  }
   return result;
 }
 
 export const api = {
+  setLocale: (locale: "ko" | "en") => {
+    apiLocale = locale;
+  },
   authState: () => authenticatedUser,
   clearAuthState: () => {
     csrfToken = "";
