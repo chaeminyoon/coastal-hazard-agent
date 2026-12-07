@@ -14,7 +14,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MPLCONFIGDIR=/tmp/matplotlib \
     COASTAL_DEMO_MODE=1 \
     COASTAL_ARTIFACT_ROOT=/tmp/coastal-artifacts \
-    PORT=7860
+    PORT=10000
 
 RUN apt-get update \
     && apt-get install --no-install-recommends -y fontconfig fonts-noto-cjk libgomp1 \
@@ -29,8 +29,8 @@ RUN mkdir -p /usr/local/share/fonts/truetype/pretendard-gov \
     && fc-cache -f
 
 WORKDIR /app
-COPY requirements.service.txt ./
-RUN python -m pip install --no-cache-dir -r requirements.service.txt
+COPY requirements.demo.txt ./
+RUN python -m pip install --no-cache-dir -r requirements.demo.txt
 
 COPY backend/ ./backend/
 COPY scripts/run_demo.py ./scripts/run_demo.py
@@ -43,5 +43,5 @@ USER coastal
 
 RUN PYTHONPATH=/app/backend python scripts/run_demo.py --generate-only
 
-EXPOSE 7860
-CMD ["sh", "-c", "python -m uvicorn coastal_web.main:app --host 0.0.0.0 --port ${PORT:-7860} --proxy-headers --forwarded-allow-ips=*"]
+EXPOSE 10000
+CMD ["sh", "-c", "python -m uvicorn coastal_web.main:app --host 0.0.0.0 --port ${PORT:-10000} --workers 1 --proxy-headers --forwarded-allow-ips=*"]

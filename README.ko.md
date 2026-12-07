@@ -203,7 +203,7 @@ flowchart LR
 
 ```bash
 cd frontend && npm ci && npm run build && cd ..
-pip install -r requirements.service.txt
+pip install -r requirements.demo.txt
 python scripts/run_demo.py
 ```
 
@@ -212,20 +212,23 @@ Uvicorn 직접 실행 또는 단일 컨테이너 Docker 데모 실행:
 ```bash
 COASTAL_DEMO_MODE=1 uvicorn coastal_web.main:app --app-dir backend --reload
 
-# 단일 컨테이너 Docker 데모 (UI + API, 포트 7860)
+# 단일 컨테이너 Docker 데모 (UI + API)
 docker build -f deploy/Dockerfile.demo -t coastal-hazard-demo .
-docker run --rm -p 7860:7860 coastal-hazard-demo
+docker run --rm -p 10000:10000 coastal-hazard-demo
 ```
 
-#### Hugging Face Spaces 원클릭 배포 (무료 `CPU Basic` 2 vCPU / 16GB RAM)
+#### Render 무료 티어 배포 (\$0, 신용카드 등록 불필요)
 
-[deploy/Dockerfile.demo](deploy/Dockerfile.demo)와 [deploy/hf-space/README.md](deploy/hf-space/README.md)를 사용해 Docker SDK Space로 바로 배포할 수 있습니다.
+저장소 루트의 [render.yaml](render.yaml) 블루프린트는 경량 데모 의존성([requirements.demo.txt](requirements.demo.txt)) 기반의 [deploy/Dockerfile.demo](deploy/Dockerfile.demo)를 사용해 Render 무료 플랜(512 MB RAM)에 맞춰 구성되어 있습니다.
+
+1. Render에서 **New + → Blueprint**(또는 **Web Service**)를 선택하고 이 GitHub 저장소를 연결합니다.
+2. **Free** 플랜(\$0, 카드 불필요)으로 자동 빌드·배포됩니다(15분 미방문 시 절전, 재접속 시 약 30~60초 후 자동 기동).
+
+**Hugging Face PRO** 계정에서 Docker Space(`2 vCPU / 16 GB RAM`, 48시간 절전; 신규 Docker Space 생성은 PRO 구독 필요)로 배포하려면 아래 스크립트를 사용합니다.
 
 ```bash
 HF_TOKEN=<your_write_token> ./scripts/deploy_hf_space.sh <hf_username>/<space_name>
 ```
-
-무료 `CPU Basic` 티어(2 vCPU / 16GB RAM)는 48시간 비활성 후 절전되며, 다음 요청 시 자동으로 깨어납니다.
 
 합성 지역(`가상광역시 해안구`, `가상광역시 등대구`)에서 로컬로 검증할 수 있는 기능은 다음과 같습니다.
 - `해수면 상승` 지표의 미평가(`null`) 격자를 포함한 공간 GeoJSON 레이어 서빙

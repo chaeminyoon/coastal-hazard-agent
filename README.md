@@ -201,7 +201,7 @@ The private `Coastal-Assessment-Agent` core dataset is excluded from this reposi
 
 ```bash
 cd frontend && npm ci && npm run build && cd ..
-pip install -r requirements.service.txt
+pip install -r requirements.demo.txt
 python scripts/run_demo.py
 ```
 
@@ -210,20 +210,23 @@ Or run Uvicorn directly (or build/run the single-container demo image):
 ```bash
 COASTAL_DEMO_MODE=1 uvicorn coastal_web.main:app --app-dir backend --reload
 
-# Single-container Docker demo (UI + API on port 7860)
+# Single-container Docker demo (UI + API)
 docker build -f deploy/Dockerfile.demo -t coastal-hazard-demo .
-docker run --rm -p 7860:7860 coastal-hazard-demo
+docker run --rm -p 10000:10000 coastal-hazard-demo
 ```
 
-#### 1-Step Hugging Face Spaces Deployment (Free `CPU Basic` 2 vCPU / 16GB RAM)
+#### Free Cloud Deployment on Render (\$0, No Credit Card Required)
 
-Deploy the standalone Docker demo bundle using [deploy/Dockerfile.demo](deploy/Dockerfile.demo) and [deploy/hf-space/README.md](deploy/hf-space/README.md):
+The repository includes a [render.yaml](render.yaml) Blueprint pointing to [deploy/Dockerfile.demo](deploy/Dockerfile.demo) and lightweight [requirements.demo.txt](requirements.demo.txt) (~512 MB RAM budget):
+
+1. In Render, choose **New + -> Blueprint** (or **Web Service**) and connect this GitHub repository.
+2. Render builds [deploy/Dockerfile.demo](deploy/Dockerfile.demo) on the **Free** plan (\$0, no card required; sleeps after 15 minutes of inactivity and wakes in ~30–60s on the next request).
+
+For **Hugging Face PRO** users who prefer a Docker Space (`2 vCPU / 16 GB RAM`, 48h sleep timeout; creating new Docker Spaces on HF requires PRO):
 
 ```bash
 HF_TOKEN=<your_write_token> ./scripts/deploy_hf_space.sh <hf_username>/<space_name>
 ```
-
-The free `CPU Basic` tier (2 vCPU / 16GB RAM) sleeps after 48h of inactivity and wakes automatically on the next HTTP request.
 
 What this exercises offline across synthetic regions (`가상광역시 해안구` and `가상광역시 등대구`):
 - Spatial GeoJSON layers including unassessed (`null` / `미평가`) cells on the `해수면 상승` metric

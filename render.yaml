@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: coastal-hazard-demo
+    runtime: docker
+    plan: free
+    dockerfilePath: ./deploy/Dockerfile.demo
+    healthCheckPath: /health/ready
+    envVars:
+      - key: COASTAL_DEMO_MODE
+        value: "1"
+      - key: COASTAL_ARTIFACT_ROOT
+        value: /tmp/coastal-artifacts

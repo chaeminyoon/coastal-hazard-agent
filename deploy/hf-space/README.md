@@ -10,7 +10,7 @@ short_description: Interactive geospatial coastal risk SQL + LangGraph demo
 
 # Coastal Hazard Intelligence Agent (Synthetic Demo)
 
-This Hugging Face Space runs **Coastal Hazard Intelligence Agent** in offline synthetic demo mode (`COASTAL_DEMO_MODE=1`) on the free `CPU Basic` tier (2 vCPU / 16 GB RAM).
+This Hugging Face Space runs **Coastal Hazard Intelligence Agent** in offline synthetic demo mode (`COASTAL_DEMO_MODE=1`) (`CPU Basic` 2 vCPU / 16 GB RAM; note creating new Docker Spaces on Hugging Face requires a PRO subscription).
 
 ## Synthetic Regions
 
