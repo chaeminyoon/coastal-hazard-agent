@@ -466,9 +466,9 @@ class DemoReportGraph:
         fig_path = _render_demo_map(self.gpkg_path, region, figure_dir / "risk_map.png")
         yield {
             "visualize": {
-                "figures": [
-                    {"title": f"{region_label} 종합 위험등급 분포도", "path": str(fig_path)}
-                ]
+                "figures": {
+                    "risk_map": str(fig_path),
+                }
             }
         }
 

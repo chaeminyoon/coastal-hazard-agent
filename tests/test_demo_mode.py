@@ -150,7 +150,10 @@ def test_demo_mode_report_pipeline_and_provenance(tmp_path: Path):
 
     assert job is not None
     assert job["status"] == "completed", job.get("errors")
-    assert Path(job["result"]["figures"][0]["path"]).is_file()
+    assert isinstance(job["result"]["figures"], dict)
+    assert Path(job["result"]["figures"]["risk_map"]).is_file()
+    asset_resp = client.get(f"/api/reports/{job_id}/assets/risk_map.png")
+    assert asset_resp.status_code == 200
 
     content_resp = client.get(f"/api/reports/{job_id}/content")
     assert content_resp.status_code == 200
