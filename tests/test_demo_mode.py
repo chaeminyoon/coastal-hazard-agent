@@ -1,3 +1,4 @@
+import json
 import sys
 import time
 from pathlib import Path
@@ -196,3 +197,49 @@ def test_demo_mode_distinguishes_sea_level_and_ranking_queries(tmp_path: Path):
     )
     assert ranking.status_code == 200
     assert "고위험(4·5등급) 비율이 가장 높은 지역은" in ranking.json()["answer"]
+
+
+def test_demo_mode_ndjson_query_and_conversation_persist_under_artifact_root(tmp_path: Path):
+    client = _demo_client(tmp_path)
+
+    with client.stream(
+        "POST",
+        "/api/queries",
+        headers={"accept": "application/x-ndjson"},
+        json={
+            "question": "가상광역시 해안구의 해수면 상승 미평가 격자 현황을 알려줘",
+            "region": "가상광역시 해안구",
+            "scope": "selected_region",
+        },
+    ) as response:
+        lines = [line for line in response.iter_lines() if line]
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    events = [json.loads(line) for line in lines]
+    assert events[0]["type"] == "status"
+    assert events[-1]["type"] == "result"
+    assert events[-1]["data"]["grounded"] is True
+    assert "미평가" in events[-1]["data"]["answer"]
+
+    save_resp = client.put(
+        "/api/conversations/demo-session-1",
+        json={
+            "title": "해안구 해수면 상승 데모 세션",
+            "region": "가상광역시 해안구",
+            "messages": [
+                {"role": "user", "content": "해수면 상승 미평가 격자를 알려줘"},
+                {"role": "assistant", "content": events[-1]["data"]["answer"]},
+            ],
+            "analysis_context": {
+                "region": "가상광역시 해안구",
+                "grades": [],
+                "comparison_regions": [],
+            },
+            "materials": [],
+        },
+    )
+    assert save_resp.status_code == 200
+    assert client.get("/api/conversations").json()[0]["id"] == "demo-session-1"
+    assert (tmp_path / "history.json").is_file()
+    assert (tmp_path / "conversations.json").is_file()

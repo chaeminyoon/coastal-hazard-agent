@@ -431,7 +431,7 @@ def create_app(
         history_service = history_service or (
             DatabaseHistoryService(database_engine)
             if database_engine is not None
-            else HistoryService()
+            else HistoryService(path=settings.artifact_root / "history.json")
         )
     if report_dispatcher is None and database_engine is not None and settings.redis_url:
         from .report_queue import ReportDispatcher, ReportQueue
@@ -855,6 +855,11 @@ def create_app(
                 detail = error.detail if isinstance(error, HTTPException) else str(error)
                 yield json.dumps(
                     {"type": "error", "message": detail},
+                    ensure_ascii=False,
+                ) + "\n"
+            except Exception:
+                yield json.dumps(
+                    {"type": "error", "message": "질의 처리 중 내부 오류가 발생했습니다."},
                     ensure_ascii=False,
                 ) + "\n"
 

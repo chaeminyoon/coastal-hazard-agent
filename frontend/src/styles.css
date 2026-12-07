@@ -3378,12 +3378,12 @@ body h2 {
 .demo-banner {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 16px;
-  padding: 12px 14px;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 9px 12px;
   background: linear-gradient(135deg, #eef6ff 0%, #f6faff 100%);
   border: 1px solid #bfd7f4;
-  border-radius: 12px;
+  border-radius: 10px;
 }
 
 .demo-banner-badge {
@@ -3391,20 +3391,22 @@ body h2 {
   align-items: center;
   gap: 8px;
   color: #124c8d;
+  font-size: 13px;
 }
 
 .demo-starter-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .demo-starter-button {
-  padding: 7px 12px;
+  padding: 5px 10px;
   color: #174c87;
   background: #ffffff;
   border: 1px solid #c2d7ef;
   border-radius: 999px;
+  font-size: 12.5px;
   text-align: left;
   transition: background .18s ease, border-color .18s ease, color .18s ease;
 }
