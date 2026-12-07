@@ -352,7 +352,11 @@ def _runtime_readiness(
             checks["redis"] = bool(redis.ping())
         except Exception:
             checks["redis"] = False
-    if mcp_service is not None and hasattr(mcp_service, "readiness_checks"):
+    if (
+        not getattr(settings, "demo_mode", False)
+        and mcp_service is not None
+        and hasattr(mcp_service, "readiness_checks")
+    ):
         checks.update(mcp_service.readiness_checks())
     return checks
 
@@ -383,6 +387,20 @@ def create_app(
 
         database_engine = create_database_engine(database_url)
         auth_service = AuthService(database_engine, secret_key=session_secret)
+    queue_enabled = bool(database_engine and getattr(settings, "redis_url", None))
+    if getattr(settings, "demo_mode", False) and (
+        query_service is None or report_manager is None or spatial_service is None
+    ):
+        from .demo_mode import build_demo_services
+
+        demo_services = build_demo_services(
+            settings.artifact_root,
+            auto_start=not queue_enabled,
+        )
+        query_service = query_service or demo_services["query_service"]
+        report_manager = report_manager or demo_services["report_manager"]
+        spatial_service = spatial_service or demo_services["spatial_service"]
+
     if (
         query_service is None
         or report_manager is None
@@ -397,7 +415,6 @@ def create_app(
 
         query_service = query_service or QueryService()
         spatial_root = settings.artifact_root / "spatial_maps"
-        queue_enabled = bool(database_engine and getattr(settings, "redis_url", None))
         report_manager = report_manager or ReportManager(
             output_root=settings.artifact_root / "jobs",
             spatial_export_root=spatial_root,

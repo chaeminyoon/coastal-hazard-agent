@@ -195,7 +195,29 @@ Two stateless FastAPI replicas sit behind Nginx and share the same query, spatia
 
 ## Quick Start
 
-### Prerequisites
+### Try Locally in 1 Minute (Synthetic Demo Mode)
+
+The private `Coastal-Assessment-Agent` core dataset is excluded from this repository, so you can boot the API locally against a deterministic 72-cell synthetic GeoPackage + Parquet grid (`COASTAL_DEMO_MODE=1`):
+
+```bash
+pip install -r requirements.service.txt
+python scripts/run_demo.py
+```
+
+Or run Uvicorn directly:
+
+```bash
+COASTAL_DEMO_MODE=1 uvicorn coastal_web.main:app --app-dir backend --reload
+```
+
+What this exercises offline across synthetic regions (`가상광역시 해안구` and `가상광역시 등대구`):
+- Spatial GeoJSON layers including unassessed (`null` / `미평가`) cells on the `해수면 상승` metric
+- Polygon-scoped natural-language SQL queries joining `selected_grid` against the district baseline in DuckDB
+- Asynchronous 7-stage report generation with matplotlib map rendering and live SQL provenance inspection
+
+### Production Setup (Private Analysis Package)
+
+#### Prerequisites
 
 - Docker Engine & Docker Compose
 - A separately provisioned `Coastal-Assessment-Agent` analysis package (DuckDB/Parquet caches, GeoPackage grids, and reporting engine, excluded from this public repository for data-governance and size reasons)

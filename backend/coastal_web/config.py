@@ -27,6 +27,7 @@ class Settings:
     redis_url: str | None
     session_secret: str | None
     allowed_origins: tuple[str, ...]
+    demo_mode: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -42,9 +43,17 @@ class Settings:
             redis_url=os.environ.get("COASTAL_REDIS_URL"),
             session_secret=os.environ.get("COASTAL_SESSION_SECRET"),
             allowed_origins=_origins(os.environ.get("COASTAL_ALLOWED_ORIGINS")),
+            demo_mode=os.environ.get("COASTAL_DEMO_MODE", "").strip().lower()
+            in {"1", "true", "yes", "on"},
         )
 
     def readiness_checks(self) -> dict[str, bool]:
+        if self.demo_mode:
+            return {
+                "agent_root": True,
+                "artifact_root": self.artifact_root.is_dir(),
+                "demo_mode": True,
+            }
         return {
             "agent_root": self.agent_root.is_dir(),
             "artifact_root": self.artifact_root.is_dir(),

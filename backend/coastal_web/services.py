@@ -166,6 +166,7 @@ class SpatialService:
         parquet_path: Path | str | None = None,
         export_root: Path | str | None = None,
         annotation_root: Path | str | None = None,
+        engine_factory=None,
     ):
         use_default_source = gpkg_path is None
         if gpkg_path is None or layer is None:
@@ -183,6 +184,7 @@ class SpatialService:
         self.parquet_path = Path(parquet_path) if parquet_path else None
         self.export_root = Path(export_root or SPATIAL_EXPORT_ROOT)
         self.annotation_root = Path(annotation_root or SPATIAL_ANNOTATION_ROOT)
+        self.engine_factory = engine_factory
 
     def _attach_raw_factor_data(self, frame):
         """GPKG의 격자 ID에 DuckDB 원자료를 결합한다."""
@@ -191,11 +193,16 @@ class SpatialService:
             for factors in SPATIAL_FACTOR_GROUPS.values()
             for factor in factors
         ]
-        if any(column in frame for column in raw_columns) or not self.parquet_path:
+        if any(column in frame for column in raw_columns) or not (
+            self.parquet_path or self.engine_factory
+        ):
             return frame
 
-        QueryEngine, _, _ = _load_agent_modules()
-        engine = QueryEngine(self.parquet_path)
+        if self.engine_factory is not None:
+            engine = self.engine_factory()
+        else:
+            QueryEngine, _, _ = _load_agent_modules()
+            engine = QueryEngine(self.parquet_path)
         try:
             available = {row[0] for row in engine.con.execute("DESCRIBE grid").fetchall()}
             selected_columns = [column for column in raw_columns if column in available]

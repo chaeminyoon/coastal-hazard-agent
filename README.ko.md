@@ -197,7 +197,29 @@ flowchart LR
 
 ## 빠른 시작
 
-### 준비 사항
+### 1분 로컬 체험 (합성 데이터 데모 모드)
+
+원본 `Coastal-Assessment-Agent` 데이터셋이 공개 저장소에서 제외되어 있으므로, 결정론적 72셀 합성 GeoPackage + Parquet 격자를 생성해 오프라인으로 API를 바로 실행해 볼 수 있습니다(`COASTAL_DEMO_MODE=1`).
+
+```bash
+pip install -r requirements.service.txt
+python scripts/run_demo.py
+```
+
+또는 Uvicorn으로 직접 실행할 수 있습니다.
+
+```bash
+COASTAL_DEMO_MODE=1 uvicorn coastal_web.main:app --app-dir backend --reload
+```
+
+합성 지역(`가상광역시 해안구`, `가상광역시 등대구`)에서 로컬로 검증할 수 있는 기능은 다음과 같습니다.
+- `해수면 상승` 지표의 미평가(`null`) 격자를 포함한 공간 GeoJSON 레이어 서빙
+- Polygon 선택 영역(`selected_grid`)과 시군구 기준 집단(`grid`)을 대조하는 DuckDB 범위 한정 SQL 질의
+- 7단계 비동기 보고서 파이프라인, matplotlib 지도 생성, 문장 단위 SQL 계보(Provenance) 검증
+
+### 운영 환경 실행 (원본 분석 패키지 연동)
+
+#### 준비 사항
 
 - Docker Engine과 Docker Compose
 - 별도의 `Coastal-Assessment-Agent` 원본 분석 폴더 (DuckDB/Parquet 캐시, GeoPackage, 보고서 엔진 포함 — 보안·용량 문제로 공개 저장소에서 제외)
