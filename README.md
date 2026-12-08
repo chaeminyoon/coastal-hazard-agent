@@ -11,10 +11,7 @@
 <p align="center">
   <a href="https://coastal-hazard-demo.onrender.com/"><img src="https://img.shields.io/badge/Live_Demo-Render_(EN)-0EA5E9?logo=render&logoColor=white" alt="Live Demo"></a>
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
-  <img src="https://img.shields.io/badge/FastAPI-service-009688?logo=fastapi&logoColor=white" alt="FastAPI">
-  <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111" alt="React 19">
   <a href="https://github.com/chaeminyoon/coastal-hazard-agent/actions/workflows/ci.yml"><img src="https://github.com/chaeminyoon/coastal-hazard-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/output-Markdown_%2B_HWPX-2563EB" alt="Markdown + HWPX">
 </p>
 
 **[Try Live Demo (English · Render Free)](https://coastal-hazard-demo.onrender.com/)** *(free tier sleeps after 15 min idle — cold-starts in ~30–60s)*
