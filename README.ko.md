@@ -19,6 +19,8 @@
 
 **[Live Demo 바로 체험하기 (English · Render Free)](https://coastal-hazard-demo.onrender.com/)** *(무료 티어 15분 미방문 시 절전 — 첫 접속 시 약 30~60초 기동)*
 
+> **데모 버전 안내:** 아래 스크린샷·GIF·PDF는 부산 수영구(443개 격자) **한국어 운영 서버**의 실제 실행 캡처이며, 상단 [Render Live Demo](https://coastal-hazard-demo.onrender.com/)는 비공개 국가 데이터와 LLM API 키 없이도 누구나 기능을 체험할 수 있도록 `Bayview` 72셀 합성 데이터를 생성해 **100% 영문으로 구동되는 공개 데모 버전**([demo_mode.py](backend/coastal_web/demo_mode.py))입니다.
+
 [라이브 데모](https://coastal-hazard-demo.onrender.com/) · [핵심](#1-답변의-모든-수치는-실행된-sql에서-나온다) · [범위 강제](#2-지도에서-그린-영역이-sql-테이블이-된다) · [역추적](#3-보고서-문장에서-원자료까지-104개-연결) · [구조](#시스템-구조) · [시작](#빠른-시작) · [검증](#검증)
 
 <img src="docs/assets/spatial-analysis-satellite.jpg" width="92%" alt="위성영상 위에 표시된 부산 수영구 연안재해 위험 격자 443개">
@@ -36,7 +38,7 @@
 |  |  |  |
 |---|---|---|
 | **55**개 API 엔드포인트 | **30**개 평가항목 (복합지수 5 + 개별요인 25) | **7**단계 보고서 파이프라인 |
-| **7,917** LOC 백엔드 · **6,258** LOC 프런트 | DuckDB + GeoPackage 읽기 전용 | **101** 프런트 테스트 + **178+** 백엔드 단위 테스트 |
+| **7,917** LOC 백엔드 · **6,258** LOC 프런트 | DuckDB + GeoPackage 읽기 전용 | **107** 프런트 테스트 + **187** 백엔드 단위 테스트 |
 | API 2대 · 워커 8대 · Nginx 단일 진입점 | 서버 강제 `selected_grid` SQL 범위 제한 | Markdown · HWPX · 지도 PNG 출력 |
 
 아래 화면과 수치는 모두 **2026-08-25 운영 서버에서 실제로 실행해 얻은 결과**입니다. 대상 지역은 부산광역시 수영구(격자 443개)로 통일했고, 저장소에 포함된 [샘플 보고서 PDF](docs/assets/report-sample/coastal-hazard-report-sample.pdf)와 같은 지역이라 서로 교차검증됩니다.
@@ -238,6 +240,16 @@ HF_TOKEN=<your_write_token> ./scripts/deploy_hf_space.sh <hf_username>/<space_na
 - Polygon 선택 영역(`selected_grid`)과 시군구 기준 집단(`grid`)을 대조하는 DuckDB 범위 한정 SQL 질의 및 인프로세스 MCP 통계·시각화
 - 7단계 비동기 보고서 파이프라인, matplotlib 지도 생성, 직접 편집/섹션 수정, 문장 단위 SQL 계보(Provenance) 검증
 
+#### 공개 데모 버전 vs 운영 환경 차이
+
+| 구분 | 공개 라이브 데모 (`COASTAL_DEMO_MODE=1`) | 운영 배포 환경 (`compose.service.yml`) |
+|---|---|---|
+| **데이터셋** | 결정론적 72셀 합성 격자 (`Bayview`, [demo_mode.py](backend/coastal_web/demo_mode.py)가 `COASTAL_ARTIFACT_ROOT/demo_data`에 생성) | 비공개 국가 연안재해 GeoPackage 및 DuckDB/Parquet 캐시 (`Coastal-Assessment-Agent`) |
+| **SQL 질의 · 수정** | 오프라인 `DemoQueryEngine` + 결정론적 `demo_ask` / `demo_revise_section` (API 키 불필요) | 실 LLM Text-to-SQL 및 LangGraph 검증·섹션 재작성 |
+| **MCP 시각화** | `DemoMcpAnalysisService` (`matplotlib` + `pandas` 자동/10종 차트) | 독립 `Data-Analyze-MCP` FastMCP 서브프로세스 (`.venv-mcp`) |
+| **지도 내보내기** | 실제 GPKG 단계구분도 PNG + 타일 차단 시 벡터 격자 배경 폴백 | `contextily` 위성영상·OSM 타일 배경 합성 |
+| **출력 · 런타임** | Markdown + `risk_map.png` + 문장 계보 / 단일 컨테이너 Render Free (512 MB RAM) | Markdown + 한글(HWPX) 변환 / PostgreSQL + Redis/RQ + 워커 8대 |
+
 ### 운영 환경 실행 (원본 분석 패키지 연동)
 
 #### 준비 사항
@@ -273,8 +285,8 @@ cd frontend && npm ci && npm run build && cd ..
 
 | 항목 | 결과 | 비고 |
 |---|---|---|
-| GitHub Actions 프런트엔드 CI (Node 24) | **6개 파일 · 101 passed** | `tsc --noEmit` 및 Vite 프로덕션 빌드 포함 |
-| GitHub Actions 백엔드 CI (Python 3.12) | **178+ 단위·API 테스트 통과** | 비공개 `coastal_agent` 엔진 및 PostgreSQL 통합 테스트는 미존재 시 skip |
+| GitHub Actions 프런트엔드 CI (Node 24) | **7개 파일 · 107 passed** | 영·국문 데모 모드 테스트, `tsc --noEmit` 및 Vite 프로덕션 빌드 포함 |
+| GitHub Actions 백엔드 CI (Python 3.12) | **187 passed, 7 skipped** | `test_demo_mode.py` 포함, 비공개 `coastal_agent` 엔진 및 PostgreSQL 통합 테스트는 미존재 시 skip |
 | 운영 컨테이너 실측 (2026-08-25) | **184 passed, 1 skipped** · 보고서 2분 6초 | 전체 엔진·데이터가 연결된 실서버 기준 |
 
 ```bash
@@ -293,13 +305,17 @@ cd frontend && npm test      # 프런트엔드 Vitest (Node 24)
 ## 프로젝트 구조
 
 ```text
-backend/coastal_web/   FastAPI API와 질의·공간·보고서 서비스
-frontend/src/          React 대화 UI와 공간분석 화면
-tests/                 백엔드 API·서비스 회귀 테스트
-docs/                  기능 문서, 데모와 샘플 보고서
-deploy/                Docker 이미지, Compose와 Nginx 설정
+backend/coastal_web/
+  demo_mode.py         72셀 합성 GPKG/Parquet 생성, 오프라인 SQL·보고서·MCP 차트 엔진
+  api.py / services.py FastAPI 라우터, 공간 엔진, SQL 범위 강제, 계보 추적 및 영·국문 로케일
+frontend/src/          React 대화 UI, 영·국문 i18n, Leaflet 공간분석 및 보고서 편집기
+tests/                 백엔드 API·서비스 및 test_demo_mode.py 회귀 테스트
+docs/                  기능 문서, 데모 GIF 및 샘플 보고서 PDF
+deploy/                Docker 이미지, Dockerfile.demo, Compose와 Nginx 설정
+render.yaml            Render Free ($0) Docker 블루프린트
+requirements.demo.txt  512 MB 데모 런타임용 경량 Python 의존성
 migrations/            PostgreSQL Alembic 마이그레이션
-scripts/               MCP 설치, 세션 정리, 백업·복구 스크립트
+scripts/               run_demo.py 실행기, deploy_hf_space.sh, MCP·백업 스크립트
 ```
 
 ## 관련 프로젝트 및 문서

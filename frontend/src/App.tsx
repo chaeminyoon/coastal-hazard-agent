@@ -1588,6 +1588,7 @@ function App() {
                   <Sparkles size={14} />
                   <strong>{t.demoBannerTitle}</strong>
                 </div>
+                <p className="demo-banner-note">{t.demoBannerNote}</p>
                 <div className="demo-starter-row" aria-label={t.demoStartersAria}>
                   {DEMO_STARTERS[locale].map((starter) => (
                     <button

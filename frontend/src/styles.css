@@ -3400,6 +3400,13 @@ body h2 {
   font-size: 13px;
 }
 
+.demo-banner-note {
+  margin: 0;
+  color: #365980;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .demo-starter-row {
   display: flex;
   flex-wrap: wrap;
