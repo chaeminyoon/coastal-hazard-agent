@@ -15,6 +15,8 @@ function jsonResponse(body: unknown) {
 afterEach(() => {
   cleanup();
   api.clearAuthState();
+  api.setLocale("ko");
+  document.documentElement.lang = "";
   localStorage.clear();
   vi.unstubAllGlobals();
 });
@@ -143,7 +145,7 @@ describe("synthetic demo mode UX", () => {
     render(<App />);
 
     await screen.findAllByText("부산광역시 수영구");
-    expect(document.documentElement.lang).toBe("ko");
+    await waitFor(() => expect(document.documentElement.lang).toBe("ko"));
     expect(
       screen.queryByText(/Synthetic Demo Mode/),
     ).not.toBeInTheDocument();
