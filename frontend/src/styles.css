@@ -1909,9 +1909,15 @@ body h2 {
   display: none !important;
 }
 
-.product-mark {
-  justify-content: center;
-  padding-inline: 0;
+.product-mark,
+.product-mark:visited,
+.product-mark:hover {
+  justify-content: flex-start;
+  padding-inline: 10px;
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   text-decoration: none;
 }
 

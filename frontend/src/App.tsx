@@ -1459,7 +1459,6 @@ function App() {
     >
       <aside className={`chat-sidebar ${sidebarOpen ? "mobile-open" : ""}`} aria-label={t.navAria}>
         <a className="product-mark" href="/" aria-label={t.refreshAria}>
-          <Radar size={18} />
           <span>{t.agentName}</span>
         </a>
         {sidebarOpen && <button
