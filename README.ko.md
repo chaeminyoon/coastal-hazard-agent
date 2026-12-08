@@ -9,6 +9,7 @@
 **지도에서 그린 영역이 SQL 제약이 되고, 보고서의 모든 문장이 원자료까지 되짚어지는 연안재해 분석 서비스**
 
 <p align="center">
+  <a href="https://coastal-hazard-demo.onrender.com/"><img src="https://img.shields.io/badge/Live_Demo-Render_(EN)-0EA5E9?logo=render&logoColor=white" alt="Live Demo"></a>
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
   <img src="https://img.shields.io/badge/FastAPI-service-009688?logo=fastapi&logoColor=white" alt="FastAPI">
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111" alt="React 19">
@@ -16,7 +17,9 @@
   <img src="https://img.shields.io/badge/output-Markdown_%2B_HWPX-2563EB" alt="Markdown + HWPX">
 </p>
 
-[핵심](#1-답변의-모든-수치는-실행된-sql에서-나온다) · [범위 강제](#2-지도에서-그린-영역이-sql-테이블이-된다) · [역추적](#3-보고서-문장에서-원자료까지-104개-연결) · [구조](#시스템-구조) · [시작](#빠른-시작) · [검증](#검증)
+**[Live Demo 바로 체험하기 (English · Render Free)](https://coastal-hazard-demo.onrender.com/)** *(무료 티어 15분 미방문 시 절전 — 첫 접속 시 약 30~60초 기동)*
+
+[라이브 데모](https://coastal-hazard-demo.onrender.com/) · [핵심](#1-답변의-모든-수치는-실행된-sql에서-나온다) · [범위 강제](#2-지도에서-그린-영역이-sql-테이블이-된다) · [역추적](#3-보고서-문장에서-원자료까지-104개-연결) · [구조](#시스템-구조) · [시작](#빠른-시작) · [검증](#검증)
 
 <img src="docs/assets/spatial-analysis-satellite.jpg" width="92%" alt="위성영상 위에 표시된 부산 수영구 연안재해 위험 격자 443개">
 
@@ -217,12 +220,12 @@ docker build -f deploy/Dockerfile.demo -t coastal-hazard-demo .
 docker run --rm -p 10000:10000 coastal-hazard-demo
 ```
 
-#### Render 무료 티어 배포 (\$0, 신용카드 등록 불필요)
+#### Render 무료 티어 배포 ($0, 신용카드 등록 불필요)
 
-저장소 루트의 [render.yaml](render.yaml) 블루프린트는 경량 데모 의존성([requirements.demo.txt](requirements.demo.txt)) 기반의 [deploy/Dockerfile.demo](deploy/Dockerfile.demo)를 사용해 Render 무료 플랜(512 MB RAM)에 맞춰 구성되어 있습니다.
+실제 라이브 데모([coastal-hazard-demo.onrender.com](https://coastal-hazard-demo.onrender.com/))는 저장소 루트의 [render.yaml](render.yaml)과 경량 데모 의존성([requirements.demo.txt](requirements.demo.txt)) 기반 [deploy/Dockerfile.demo](deploy/Dockerfile.demo)로 배포되어 있습니다(최대 RSS ~335 MB / Render 무료 상한 512 MB).
 
 1. Render에서 **New + → Blueprint**(또는 **Web Service**)를 선택하고 이 GitHub 저장소를 연결합니다.
-2. **Free** 플랜(\$0, 카드 불필요)으로 자동 빌드·배포됩니다(15분 미방문 시 절전, 재접속 시 약 30~60초 후 자동 기동).
+2. **Free** 플랜($0, 카드 불필요)으로 자동 빌드·배포됩니다(15분 미방문 시 절전, 재접속 시 약 30~60초 후 자동 기동).
 
 **Hugging Face PRO** 계정에서 Docker Space(`2 vCPU / 16 GB RAM`, 48시간 절전; 신규 Docker Space 생성은 PRO 구독 필요)로 배포하려면 아래 스크립트를 사용합니다.
 
@@ -230,10 +233,10 @@ docker run --rm -p 10000:10000 coastal-hazard-demo
 HF_TOKEN=<your_write_token> ./scripts/deploy_hf_space.sh <hf_username>/<space_name>
 ```
 
-합성 지역(`가상광역시 해안구`, `가상광역시 등대구`)에서 로컬로 검증할 수 있는 기능은 다음과 같습니다.
-- `해수면 상승` 지표의 미평가(`null`) 격자를 포함한 공간 GeoJSON 레이어 서빙
-- Polygon 선택 영역(`selected_grid`)과 시군구 기준 집단(`grid`)을 대조하는 DuckDB 범위 한정 SQL 질의
-- 7단계 비동기 보고서 파이프라인, matplotlib 지도 생성, 문장 단위 SQL 계보(Provenance) 검증
+합성 지역(`Bayview Harbor District`, `Bayview Lighthouse District`)에서 100% 영문 UI로 검증할 수 있는 기능은 다음과 같습니다.
+- `sea_level_rise` 지표의 미평가(`null`) 격자를 포함한 공간 GeoJSON 레이어 서빙, 핫스팟·반경 분석, 지도 PNG 내보내기
+- Polygon 선택 영역(`selected_grid`)과 시군구 기준 집단(`grid`)을 대조하는 DuckDB 범위 한정 SQL 질의 및 인프로세스 MCP 통계·시각화
+- 7단계 비동기 보고서 파이프라인, matplotlib 지도 생성, 직접 편집/섹션 수정, 문장 단위 SQL 계보(Provenance) 검증
 
 ### 운영 환경 실행 (원본 분석 패키지 연동)
 

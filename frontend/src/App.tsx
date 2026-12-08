@@ -3323,7 +3323,7 @@ function ReportMessage({
         </div>;
       })}
     </div>
-    {result.analysis_trace && <div className="data-trace"><Database size={14} /> {t.reportTraceDuckdb} <strong>{t.reportTraceCount(result.analysis_trace.query_count)}</strong><span />{t.reportTraceGpkg}</div>}
+    {result.analysis_trace && <div className="data-trace"><Database size={14} /> {t.reportTraceDuckdb} <strong>{t.reportTraceCount(result.analysis_trace.query_count ?? result.analysis_trace.queries?.length ?? 0)}</strong><span />{t.reportTraceGpkg}</div>}
     {Object.keys(figures).length > 0 && <InlineFigures locale={locale} figures={figures} jobId={job.job_id} />}
     {failed && <div className="message-error"><CircleAlert size={16} /> {job.errors.join(" · ")}</div>}
     {(canCancel || canRetry || jobActionError) && <div className="report-job-controls">

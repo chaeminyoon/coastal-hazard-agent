@@ -9,6 +9,7 @@
 **Map selections become server-enforced SQL tables, and every report sentence traces back to raw geospatial records.**
 
 <p align="center">
+  <a href="https://coastal-hazard-demo.onrender.com/"><img src="https://img.shields.io/badge/Live_Demo-Render_(EN)-0EA5E9?logo=render&logoColor=white" alt="Live Demo"></a>
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
   <img src="https://img.shields.io/badge/FastAPI-service-009688?logo=fastapi&logoColor=white" alt="FastAPI">
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111" alt="React 19">
@@ -16,7 +17,9 @@
   <img src="https://img.shields.io/badge/output-Markdown_%2B_HWPX-2563EB" alt="Markdown + HWPX">
 </p>
 
-[SQL Grounding](#1-every-number-comes-from-executed-sql) · [Scoped SQL](#2-map-selections-become-a-sql-table) · [Traceability](#3-104-sentence-to-evidence-links) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Validation](#validation)
+**[Try Live Demo (English · Render Free)](https://coastal-hazard-demo.onrender.com/)** *(free tier sleeps after 15 min idle — cold-starts in ~30–60s)*
+
+[Live Demo](https://coastal-hazard-demo.onrender.com/) · [SQL Grounding](#1-every-number-comes-from-executed-sql) · [Scoped SQL](#2-map-selections-become-a-sql-table) · [Traceability](#3-104-sentence-to-evidence-links) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Validation](#validation)
 
 <img src="docs/assets/spatial-analysis-satellite.jpg" width="92%" alt="443 coastal hazard risk grid cells in Suyeong-gu, Busan overlaid on satellite imagery">
 
@@ -215,12 +218,12 @@ docker build -f deploy/Dockerfile.demo -t coastal-hazard-demo .
 docker run --rm -p 10000:10000 coastal-hazard-demo
 ```
 
-#### Free Cloud Deployment on Render (\$0, No Credit Card Required)
+#### Free Cloud Deployment on Render ($0, No Credit Card Required)
 
-The repository includes a [render.yaml](render.yaml) Blueprint pointing to [deploy/Dockerfile.demo](deploy/Dockerfile.demo) and lightweight [requirements.demo.txt](requirements.demo.txt) (~512 MB RAM budget):
+The hosted demo runs at **[coastal-hazard-demo.onrender.com](https://coastal-hazard-demo.onrender.com/)** via [render.yaml](render.yaml) pointing to [deploy/Dockerfile.demo](deploy/Dockerfile.demo) and lightweight [requirements.demo.txt](requirements.demo.txt) (~335 MB peak RSS under Render's 512 MB budget):
 
 1. In Render, choose **New + -> Blueprint** (or **Web Service**) and connect this GitHub repository.
-2. Render builds [deploy/Dockerfile.demo](deploy/Dockerfile.demo) on the **Free** plan (\$0, no card required; sleeps after 15 minutes of inactivity and wakes in ~30–60s on the next request).
+2. Render builds [deploy/Dockerfile.demo](deploy/Dockerfile.demo) on the **Free** plan ($0, no card required; sleeps after 15 minutes of inactivity and wakes in ~30–60s on the next request).
 
 For **Hugging Face PRO** users who prefer a Docker Space (`2 vCPU / 16 GB RAM`, 48h sleep timeout; creating new Docker Spaces on HF requires PRO):
 
@@ -228,10 +231,10 @@ For **Hugging Face PRO** users who prefer a Docker Space (`2 vCPU / 16 GB RAM`, 
 HF_TOKEN=<your_write_token> ./scripts/deploy_hf_space.sh <hf_username>/<space_name>
 ```
 
-What this exercises offline across synthetic regions (`가상광역시 해안구` and `가상광역시 등대구`):
-- Spatial GeoJSON layers including unassessed (`null` / `미평가`) cells on the `해수면 상승` metric
-- Polygon-scoped natural-language SQL queries joining `selected_grid` against the district baseline in DuckDB
-- Asynchronous 7-stage report generation with matplotlib map rendering and live SQL provenance inspection
+What this exercises offline in 100% English across synthetic regions (`Bayview Harbor District` and `Bayview Lighthouse District`):
+- Spatial GeoJSON layers including unassessed (`null`) cells on the `sea_level_rise` metric, hotspot/radius analysis, and map PNG export
+- Polygon-scoped natural-language SQL queries joining `selected_grid` against the district baseline in DuckDB + in-process MCP analytics charts
+- Asynchronous 7-stage report generation with matplotlib map rendering, direct edit / section revision, and live SQL provenance inspection
 
 ### Production Setup (Private Analysis Package)
 
